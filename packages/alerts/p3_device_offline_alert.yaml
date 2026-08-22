@@ -21,7 +21,16 @@ template:
         variables:
           label: Production
         state: >
-          {{ this.attributes.get('active_devices', []) | count > 0 }}
+          {# Suppressed while the rack UPS is on battery: load-shedding
+             intentionally powers off PoE devices (camera, APs) and the
+             resulting Wi-Fi loss takes out more, so offline alerts during
+             an outage are all noise — the P1 UPS Unplugged alert already
+             covers the event. Keyed on 'not off' rather than 'on' so a
+             broken/unavailable UPS status sensor fails toward monitoring
+             staying armed. After restore, devices recover well inside the
+             30 min delay_on; anything still down then alerts as usual. #}
+          {{ this.attributes.get('active_devices', []) | count > 0
+             and not is_state('binary_sensor.rack_ups_status', 'off') }}
         # Raised from 10 min: z-wave nodes that flap (dead ~14 min, then
         # revived by the hourly Z-Wave Heartbeat ping) were tripping the alert
         # AND a recovery push. 30 min still catches a genuinely dead device
@@ -43,6 +52,7 @@ template:
             {% set ns = namespace(active_devices=[]) %}
             {% set prod_devices = label_devices(label) %}
             {% set ping_entities = integration_entities('ping') %}
+            {% set unifi_entities = integration_entities('unifi') %}
             {# The Bond bridge answers ping even when HA's session to it is
                broken (every bond entity unavailable while the hub itself is
                up and working), so the ping test alone cannot see that
@@ -83,10 +93,27 @@ template:
                 | list | count > 0 %}
               {% set bond_hub_down = bond_down
                 and device_name(device_id) == 'Bond Bridge' %}
+              {# UniFi equipment (APs, switches) stays *available* while the
+                 controller is up even when the device itself is dead — its
+                 entities just go stale and the enum State sensor reads
+                 'disconnected'. The all-unavailable test above only catches
+                 the controller being down, so also treat a 'disconnected'
+                 State sensor as offline. Restarts and firmware upgrades pass
+                 through 'disconnected' briefly; the 30 min delay_on absorbs
+                 that. Matched by device_class 'enum' rather than an
+                 entity_id pattern: dedup suffixes (sensor.u7_lite_state_2)
+                 break '_state$' matching, and the State sensor is the only
+                 enum sensor unifi creates per device. #}
+              {% set unifi_down = device_entities
+                | selectattr('entity_id', 'in', unifi_entities)
+                | selectattr('attributes.device_class', 'defined')
+                | selectattr('attributes.device_class', 'eq', 'enum')
+                | selectattr('state', 'eq', 'disconnected')
+                | list | count > 0 %}
               {# The entity_count > 0 guard matters: a device with no entities
                  makes 0 == 0 true and would report offline forever. #}
               {% if (entity_count > 0 and entity_offline_count == entity_count)
-                    or node_dead or ping_down or bond_hub_down %}
+                    or node_dead or ping_down or bond_hub_down or unifi_down %}
                 {% set ns.active_devices = ns.active_devices + [device_id] %}
               {% endif %}
             {% endfor %}

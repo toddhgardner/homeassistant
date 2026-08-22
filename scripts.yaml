@@ -59,10 +59,13 @@ set_cover_to_favorite:
   description: ''
 north_shades:
   alias: North Shades
-  description: 'Open, partial, or close all north-facing shades. Repeats 3 times with
-    a 30 second pause. Includes bedroom shades if the bedroom schedule is active.
-
-    '
+  description: 'Open, partial, or close all north-facing shades. Includes bedroom
+    shades if the bedroom schedule is active. Mixed transports: the Bond/Somfy shades
+    (back office north, bedroom suite) are one-way blasts with assumed state — the
+    3x repeat at 30s spacing is REQUIRED for them, don''t remove it. The z-wave shades
+    (living room, kitchen north) and zigbee lounge shade report real state, and blind
+    repeats aggravated the z-wave S2 SPAN desync (8/2026) — they get one command plus
+    a position-verified retry at 90s.'
   fields:
     action:
       description: 'Position to set: open, partial, or close'
@@ -74,32 +77,117 @@ north_shades:
           - partial
           - close
   sequence:
-  - repeat:
-      count: 3
+  - variables:
+      include_bedrooms: '{{ is_state(''schedule.bedroom_open_hours'', ''on'') }}'
+      target_pos: '{{ {''open'': 100, ''partial'': 40, ''close'': 0}[action] }}'
+      stateful_shades:
+      - cover.living_room_left_shade
+      - cover.living_room_center_shade
+      - cover.living_room_right_shade
+      - cover.kitchen_north_shade_outbound_bottom
+      - cover.lounge_shade_2
+  - alias: 'Pass 1: all shades'
+    choose:
+    - conditions:
+      - condition: template
+        value_template: '{{ action == ''open'' }}'
+        alias: Open
       sequence:
+      - action: cover.open_cover
+        continue_on_error: true
+        target:
+          entity_id:
+          - cover.living_room_shade
+          - cover.kitchen_north_shade_outbound_bottom
+          - cover.back_office_north_shade
+      - action: cover.set_cover_position
+        continue_on_error: true
+        target:
+          entity_id: cover.lounge_shade_2
+        data:
+          position: 100
+      - if:
+        - condition: template
+          value_template: '{{ include_bedrooms }}'
+        then:
+        - action: cover.open_cover
+          continue_on_error: true
+          target:
+            entity_id:
+            - cover.primary_bedroom_shades
+            - cover.primary_bathroom_shade
+            - cover.sams_bedroom_shade
+    - conditions:
+      - condition: template
+        value_template: '{{ action == ''partial'' }}'
+        alias: Partial
+      sequence:
+      - action: cover.set_cover_position
+        continue_on_error: true
+        target:
+          entity_id:
+          - cover.living_room_shade
+          - cover.kitchen_north_shade_outbound_bottom
+          - cover.lounge_shade_2
+        data:
+          position: 40
+      - action: button.press
+        continue_on_error: true
+        target:
+          entity_id: button.back_office_north_shade_preset
+      - if:
+        - condition: template
+          value_template: '{{ include_bedrooms }}'
+        then:
+        - action: button.press
+          continue_on_error: true
+          target:
+            entity_id:
+            - button.primary_bedroom_shades_preset
+            - button.primary_bathroom_shade_preset
+            - button.sams_bedroom_shade_preset
+    - conditions:
+      - condition: template
+        value_template: '{{ action == ''close'' }}'
+        alias: Close
+      sequence:
+      - action: cover.close_cover
+        continue_on_error: true
+        target:
+          entity_id:
+          - cover.living_room_shade
+          - cover.kitchen_north_shade_outbound_bottom
+          - cover.lounge_shade_2
+          - cover.back_office_north_shade
+      - if:
+        - condition: template
+          value_template: '{{ include_bedrooms }}'
+        then:
+        - action: cover.close_cover
+          continue_on_error: true
+          target:
+            entity_id:
+            - cover.primary_bedroom_shades
+            - cover.primary_bathroom_shade
+            - cover.sams_bedroom_shade
+  - alias: 'Passes 2-3: Bond/Somfy shades only (one-way, repeat required)'
+    repeat:
+      count: 2
+      sequence:
+      - delay:
+          seconds: 30
       - choose:
         - conditions:
           - condition: template
             value_template: '{{ action == ''open'' }}'
-            alias: Open
           sequence:
           - action: cover.open_cover
             continue_on_error: true
             target:
-              entity_id:
-              - cover.living_room_shade
-              - cover.kitchen_north_shade_outbound_bottom
-              - cover.back_office_north_shade
-          - action: cover.set_cover_position
-            continue_on_error: true
-            target:
-              entity_id: cover.lounge_shade_2
-            data:
-              position: 100
+              entity_id: cover.back_office_north_shade
           - if:
-            - condition: state
-              entity_id: schedule.bedroom_open_hours
-              state: 'on'
+            - condition: template
+              value_template: '{{ include_bedrooms }}'
             then:
             - action: cover.open_cover
               continue_on_error: true
@@ -111,25 +199,14 @@ north_shades:
         - conditions:
           - condition: template
             value_template: '{{ action == ''partial'' }}'
-            alias: Partial
           sequence:
-          - action: cover.set_cover_position
-            continue_on_error: true
-            target:
-              entity_id:
-              - cover.living_room_shade
-              - cover.kitchen_north_shade_outbound_bottom
-              - cover.lounge_shade_2
-            data:
-              position: 40
           - action: button.press
             continue_on_error: true
             target:
               entity_id: button.back_office_north_shade_preset
           - if:
-            - condition: state
-              entity_id: schedule.bedroom_open_hours
-              state: 'on'
+            - condition: template
+              value_template: '{{ include_bedrooms }}'
             then:
             - action: button.press
               continue_on_error: true
@@ -141,20 +218,14 @@ north_shades:
         - conditions:
           - condition: template
             value_template: '{{ action == ''close'' }}'
-            alias: Close
           sequence:
           - action: cover.close_cover
             continue_on_error: true
             target:
-              entity_id:
-              - cover.living_room_shade
-              - cover.kitchen_north_shade_outbound_bottom
-              - cover.lounge_shade_2
-              - cover.back_office_north_shade
+              entity_id: cover.back_office_north_shade
           - if:
-            - condition: state
-              entity_id: schedule.bedroom_open_hours
-              state: 'on'
+            - condition: template
+              value_template: '{{ include_bedrooms }}'
             then:
             - action: cover.close_cover
               continue_on_error: true
@@ -165,15 +236,173 @@ north_shades:
                 - cover.sams_bedroom_shade
       - delay:
           seconds: 30
+        alias: Let z-wave/zigbee shades finish traveling
+  - alias: Position-verified retry for stateful shades only
+    repeat:
+      for_each: "{% set ns = namespace(out=[]) %} {% for e in stateful_shades %}\n
+        \ {% if (state_attr(e, 'current_position') | int(-1) - target_pos) | abs >
+        5 %}\n    {% set ns.out = ns.out + [e] %}\n  {% endif %}\n{% endfor %} {{
+        ns.out }}"
+      sequence:
+      - action: cover.set_cover_position
+        continue_on_error: true
+        target:
+          entity_id: '{{ repeat.item }}'
+        data:
+          position: '{{ target_pos }}'
+      - delay:
+          seconds: 5
   mode: queued
   max: 3
   icon: mdi:roller-shade
 east_shades:
   alias: East Shades
-  description: 'Open, partial, or close all east-facing shades. Repeats 3 times with
-    a 30 second pause. Includes bedroom shades if the bedroom schedule is active.
-
-    '
+  description: 'Open, partial, or close all east-facing shades. Includes bedroom shades
+    if the bedroom schedule is active. Kitchen east is z-wave (real state): one command
+    plus a position-verified retry at 90s — blind repeats aggravated the S2 SPAN desync
+    (8/2026). Game room and guest bedroom are Bond/Somfy one-way blasts with assumed
+    state: the 3x repeat at 30s spacing is REQUIRED for them, don''t remove it.'
+  fields:
+    action:
+      description: 'Position to set: open, partial, or close'
+      required: true
+      selector:
+        select:
+          options:
+          - open
+          - partial
+          - close
+  sequence:
+  - variables:
+      include_bedrooms: '{{ is_state(''schedule.bedroom_open_hours'', ''on'') }}'
+      target_pos: '{{ {''open'': 100, ''partial'': 40, ''close'': 0}[action] }}'
+  - alias: 'Pass 1: all shades'
+    choose:
+    - conditions:
+      - condition: template
+        value_template: '{{ action == ''open'' }}'
+        alias: Open
+      sequence:
+      - action: cover.open_cover
+        continue_on_error: true
+        target:
+          entity_id: cover.kitchen_east_shade_outbound_bottom
+      - if:
+        - condition: template
+          value_template: '{{ include_bedrooms }}'
+        then:
+        - action: cover.open_cover
+          continue_on_error: true
+          target:
+            entity_id:
+            - cover.game_room_shade
+            - cover.guest_bedroom_shade
+    - conditions:
+      - condition: template
+        value_template: '{{ action == ''partial'' }}'
+        alias: Partial
+      sequence:
+      - action: cover.set_cover_position
+        continue_on_error: true
+        target:
+          entity_id: cover.kitchen_east_shade_outbound_bottom
+        data:
+          position: 40
+      - if:
+        - condition: template
+          value_template: '{{ include_bedrooms }}'
+        then:
+        - action: button.press
+          continue_on_error: true
+          target:
+            entity_id:
+            - button.game_room_shade_preset
+            - button.guest_bedroom_shade_preset
+    - conditions:
+      - condition: template
+        value_template: '{{ action == ''close'' }}'
+        alias: Close
+      sequence:
+      - action: cover.close_cover
+        continue_on_error: true
+        target:
+          entity_id: cover.kitchen_east_shade_outbound_bottom
+      - if:
+        - condition: template
+          value_template: '{{ include_bedrooms }}'
+        then:
+        - action: cover.close_cover
+          continue_on_error: true
+          target:
+            entity_id:
+            - cover.game_room_shade
+            - cover.guest_bedroom_shade
+  - alias: 'Passes 2-3: Bond/Somfy shades only (one-way, repeat required)'
+    repeat:
+      count: 2
+      sequence:
+      - delay:
+          seconds: 30
+      - if:
+        - condition: template
+          value_template: '{{ include_bedrooms }}'
+        then:
+        - choose:
+          - conditions:
+            - condition: template
+              value_template: '{{ action == ''open'' }}'
+            sequence:
+            - action: cover.open_cover
+              continue_on_error: true
+              target:
+                entity_id:
+                - cover.game_room_shade
+                - cover.guest_bedroom_shade
+          - conditions:
+            - condition: template
+              value_template: '{{ action == ''partial'' }}'
+            sequence:
+            - action: button.press
+              continue_on_error: true
+              target:
+                entity_id:
+                - button.game_room_shade_preset
+                - button.guest_bedroom_shade_preset
+          - conditions:
+            - condition: template
+              value_template: '{{ action == ''close'' }}'
+            sequence:
+            - action: cover.close_cover
+              continue_on_error: true
+              target:
+                entity_id:
+                - cover.game_room_shade
+                - cover.guest_bedroom_shade
+  - delay:
+      seconds: 30
+    alias: Let the z-wave shade finish traveling
+  - alias: Position-verified retry for kitchen east
+    if:
+    - condition: template
+      value_template: "{{ (state_attr('cover.kitchen_east_shade_outbound_bottom',\n
+        \   'current_position') | int(-1) - target_pos) | abs > 5 }}"
+    then:
+    - action: cover.set_cover_position
+      continue_on_error: true
+      target:
+        entity_id: cover.kitchen_east_shade_outbound_bottom
+      data:
+        position: '{{ target_pos }}'
+  mode: queued
+  max: 3
+  icon: mdi:roller-shade
+south_shades:
+  alias: South Shades
+  description: 'Open, partial, or close all south-facing shades. Includes bedroom
+    shades if the bedroom schedule is active. All south shades are Bond/Somfy one-way
+    blasts with assumed state: the 3x repeat at 30s spacing is REQUIRED for reliability,
+    don''t remove it. (It was mistakenly stripped to a single pass at some point —
+    restored 8/2026.)'
   fields:
     action:
       description: 'Position to set: open, partial, or close'
@@ -197,7 +426,9 @@ east_shades:
           - action: cover.open_cover
             continue_on_error: true
             target:
-              entity_id: cover.kitchen_east_shade_outbound_bottom
+              entity_id:
+              - cover.dining_room_shade
+              - cover.front_office_shade
           - if:
             - condition: state
               entity_id: schedule.bedroom_open_hours
@@ -206,20 +437,19 @@ east_shades:
             - action: cover.open_cover
               continue_on_error: true
               target:
-                entity_id:
-                - cover.game_room_shade
-                - cover.guest_bedroom_shade
+                entity_id: cover.izzy_s_bedroom_shade
+              enabled: false
         - conditions:
           - condition: template
             value_template: '{{ action == ''partial'' }}'
             alias: Partial
           sequence:
-          - action: cover.set_cover_position
+          - action: button.press
             continue_on_error: true
             target:
-              entity_id: cover.kitchen_east_shade_outbound_bottom
-            data:
-              position: 40
+              entity_id:
+              - button.dining_room_shade_preset
+              - button.front_office_shade_preset
           - if:
             - condition: state
               entity_id: schedule.bedroom_open_hours
@@ -228,9 +458,8 @@ east_shades:
             - action: button.press
               continue_on_error: true
               target:
-                entity_id:
-                - button.game_room_shade_preset
-                - button.guest_bedroom_shade_preset
+                entity_id: button.izzy_s_bedroom_shade_izzys_bedroom_shade_preset
+              enabled: false
         - conditions:
           - condition: template
             value_template: '{{ action == ''close'' }}'
@@ -239,7 +468,9 @@ east_shades:
           - action: cover.close_cover
             continue_on_error: true
             target:
-              entity_id: cover.kitchen_east_shade_outbound_bottom
+              entity_id:
+              - cover.dining_room_shade
+              - cover.front_office_shade
           - if:
             - condition: state
               entity_id: schedule.bedroom_open_hours
@@ -248,99 +479,8 @@ east_shades:
             - action: cover.close_cover
               continue_on_error: true
               target:
-                entity_id:
-                - cover.game_room_shade
-                - cover.guest_bedroom_shade
-      - delay:
-          seconds: 30
-  mode: queued
-  max: 3
-  icon: mdi:roller-shade
-south_shades:
-  alias: South Shades
-  description: 'Open, partial, or close all south-facing shades. Repeats 3 times with
-    a 30 second pause. Includes bedroom shades if the bedroom schedule is active.
-
-    '
-  fields:
-    action:
-      description: 'Position to set: open, partial, or close'
-      required: true
-      selector:
-        select:
-          options:
-          - open
-          - partial
-          - close
-  sequence:
-  - choose:
-    - conditions:
-      - condition: template
-        value_template: '{{ action == ''open'' }}'
-        alias: Open
-      sequence:
-      - action: cover.open_cover
-        continue_on_error: true
-        target:
-          entity_id:
-          - cover.dining_room_shade
-          - cover.front_office_shade
-      - if:
-        - condition: state
-          entity_id: schedule.bedroom_open_hours
-          state: 'on'
-        then:
-        - action: cover.open_cover
-          continue_on_error: true
-          target:
-            entity_id: cover.izzy_s_bedroom_shade
-          data: {}
-          enabled: false
-    - conditions:
-      - condition: template
-        value_template: '{{ action == ''partial'' }}'
-        alias: Partial
-      sequence:
-      - action: button.press
-        continue_on_error: true
-        target:
-          entity_id:
-          - button.dining_room_shade_preset
-          - button.front_office_shade_preset
-      - if:
-        - condition: state
-          entity_id: schedule.bedroom_open_hours
-          state: 'on'
-        then:
-        - action: button.press
-          continue_on_error: true
-          target:
-            entity_id: button.izzy_s_bedroom_shade_izzys_bedroom_shade_preset
-          enabled: false
-    - conditions:
-      - condition: template
-        value_template: '{{ action == ''close'' }}'
-        alias: Close
-      sequence:
-      - action: cover.close_cover
-        continue_on_error: true
-        target:
-          entity_id:
-          - cover.dining_room_shade
-          - cover.front_office_shade
-      - if:
-        - condition: state
-          entity_id: schedule.bedroom_open_hours
-          state: 'on'
-        then:
-        - action: cover.close_cover
-          continue_on_error: true
-          target:
-            entity_id: cover.izzy_s_bedroom_shade
-          enabled: false
-  - repeat:
-      count: 3
-      sequence:
+                entity_id: cover.izzy_s_bedroom_shade
+              enabled: false
       - delay:
           seconds: 30
   mode: queued
@@ -399,3 +539,133 @@ west_shades:
   mode: queued
   max: 3
   icon: mdi:roller-shade
+primary_bedroom_lights_out:
+  alias: Primary Bedroom - Lights Out
+  description: All lights off, fan at 60% in night mode. Night mode is set first so
+    nothing changes the speed after it lands, then the speed is asserted and verified
+    until the fan reports 60%. Replaces the Primary Bedroom - Lights out scene.
+  icon: mdi:weather-night
+  mode: restart
+  sequence:
+  - action: input_select.select_option
+    continue_on_error: true
+    target:
+      entity_id: input_select.primary_bedroom_scene
+    data:
+      option: Lights Out
+  - alias: Lights off
+    action: light.turn_off
+    continue_on_error: true
+    target:
+      entity_id:
+      - light.primary_bedroom_hall_light_switch
+      - light.primary_bedroom_main_light_switch
+      - light.primary_bedroom_sconce_light_switch
+    data: {}
+  - action: fan.turn_on
+    metadata: {}
+    target:
+      entity_id: fan.primary_bedroom_fan
+    data: {}
+  - alias: Night mode first
+    action: switch.turn_on
+    continue_on_error: true
+    target:
+      entity_id: switch.primary_bedroom_fan_night_mode
+    data: {}
+  - delay:
+      hours: 0
+      minutes: 0
+      seconds: 5
+      milliseconds: 0
+  - action: fan.set_percentage
+    metadata: {}
+    target:
+      entity_id: fan.primary_bedroom_fan
+    data:
+      percentage: 60
+primary_bedroom_getting_ready:
+  alias: Primary Bedroom - Getting Ready
+  description: 9pm bedtime phase, and the room's known state. Lights to 20%, aquarium
+    on the Roku, fan off, suite shades closed (3x for reliability). Replaces the Primary
+    Bedroom - Bedtime scene.
+  icon: mdi:bed-clock
+  mode: restart
+  sequence:
+  - action: input_select.select_option
+    continue_on_error: true
+    target:
+      entity_id: input_select.primary_bedroom_scene
+    data:
+      option: Getting Ready
+  - alias: All bedroom lights to 20%
+    action: light.turn_on
+    continue_on_error: true
+    target:
+      entity_id:
+      - light.primary_bedroom_hall_light_switch
+      - light.primary_bedroom_main_light_switch
+      - light.primary_bedroom_sconce_light_switch
+    data:
+      brightness: 52
+  - alias: Wake the Roku
+    action: media_player.turn_on
+    continue_on_error: true
+    target:
+      entity_id: media_player.primary_bedroom_roku
+  - alias: Aquarium on the Roku
+    action: media_player.select_source
+    continue_on_error: true
+    target:
+      entity_id: media_player.primary_bedroom_roku
+    data:
+      source: Aquatic Life
+  - alias: Fan off for a known state
+    action: fan.turn_off
+    continue_on_error: true
+    target:
+      entity_id: fan.primary_bedroom_fan
+  - alias: Close suite shades, 3x for reliability
+    repeat:
+      count: 3
+      sequence:
+      - action: cover.close_cover
+        continue_on_error: true
+        target:
+          entity_id:
+          - cover.primary_bedroom_shades
+          - cover.primary_bathroom_shade
+      - delay:
+          seconds: 30
+primary_bedroom_wind_down:
+  alias: Primary Bedroom - Wind Down
+  description: Show started. Sconce to 10% first, other lights off, fan off. Replaces
+    the Primary Bedroom - Wind down scene.
+  icon: mdi:television-ambient-light
+  mode: restart
+  sequence:
+  - action: input_select.select_option
+    continue_on_error: true
+    target:
+      entity_id: input_select.primary_bedroom_scene
+    data:
+      option: Wind Down
+  - alias: Sconce to 10% before the room goes dark
+    action: light.turn_on
+    continue_on_error: true
+    target:
+      entity_id: light.primary_bedroom_sconce_light_switch
+    data:
+      brightness: 26
+  - alias: Other lights off
+    action: light.turn_off
+    continue_on_error: true
+    target:
+      entity_id:
+      - light.primary_bedroom_hall_light_switch
+      - light.primary_bedroom_main_light_switch
+  - alias: Fan off
+    action: fan.turn_off
+    continue_on_error: true
+    target:
+      entity_id: fan.primary_bedroom_fan

@@ -38,13 +38,17 @@
       - switch.mudroom_closet_light_switch
 - id: ups_emergency_shutdown
   alias: UPS Emergency Shutdown
-  description: Shut down the NAS and HA host when the rack UPS is on battery and drops
-    below 20%. Notification and logging must never block the shutdown chain.
+  description: One-time P1 notify, then shut down the NAS and HA host when the rack
+    UPS is on battery below 20%. Notification and logging must never block the shutdown
+    chain.
   triggers:
   - trigger: numeric_state
     entity_id:
-    - sensor.rack_ups_battery_charge
+    - sensor.utility_rack_ups_battery_charge
     below: 20
+  - trigger: template
+    value_template: '{{ ''LB'' in (states(''sensor.utility_rack_ups_status_data'')
+      or '''').split() }}'
   conditions:
   - condition: state
     entity_id: binary_sensor.rack_ups_status
@@ -53,7 +57,7 @@
   - action: notify.p1_alert
     data:
       title: "\U0001FAAB UPS battery critical - shutting down"
-      message: Battery at {{ states('sensor.rack_ups_battery_charge', rounded=True,
+      message: Battery at {{ states('sensor.utility_rack_ups_battery_charge', rounded=True,
         with_unit=True) }} - Initiating emergency shutdown
       data:
         tag: p1_ups_critical
@@ -64,16 +68,17 @@
         url: /dashboard-lavender/alerts
     continue_on_error: true
   - action: logbook.log
-    metadata: {}
     data:
       name: System
       message: ups battery critical - shutting down nas and ha host
       entity_id: input_boolean.log_event
     continue_on_error: true
-  - action: synology_dsm.shutdown
+  - action: button.press
+    target:
+      entity_id: button.nas_shut_down
     continue_on_error: true
   - delay:
-      seconds: 10
+      seconds: 15
   - action: hassio.host_shutdown
   mode: single
 - id: back_patio_auto_heat_mats_off
@@ -923,58 +928,98 @@
   mode: single
 - id: '1780174294556'
   alias: Primary Bedroom Controller
-  description: 'Sets custom brightness based on night_time. Runs bedtime sequence:
-    on at 9pm, partial off at 9:30pm, sconces fade to off by 10:15pm.
-
-    '
+  description: 'Bedtime sequence. 9pm: getting-ready script (lights dim, aquarium
+    on, fan off, suite shades closed 3x). Wind-down script when the Roku starts playing
+    a show. Lights-out script (fan at 60%, night mode) at 10:30pm, or early once the
+    Roku sits on the home screen/screensaver for 30s after wind-down. Fan off at 8am.'
   triggers:
   - trigger: time
     at: '21:00:00'
-    id: bedtime-on
+    id: getting-ready
+  - trigger: state
+    entity_id: media_player.primary_bedroom_roku
+    to: playing
+    id: wind-down
+    alias: Roku starts playing
   - trigger: time
     at: '22:30:00'
-    id: bedtime-dim
+    id: lights-out-timer
+  - alias: Roku back on home screen or screensaver
+    trigger: template
+    value_template: "{{ states('media_player.primary_bedroom_roku') in ['idle', 'off']\n
+      \  or state_attr('media_player.primary_bedroom_roku', 'app_name')\n      in
+      ['Roku Dynamic Menu', 'Backdrops'] }}"
+    for:
+      seconds: 30
+    id: lights-out-roku
+  - trigger: time
+    at: 08:00:00
+    id: fan-off
   conditions:
   - condition: state
     entity_id: binary_sensor.household_in_town
     state: 'on'
   actions:
   - choose:
-    - conditions:
+    - alias: '9pm: getting ready'
+      conditions:
       - condition: trigger
-        id: bedtime-on
+        id: getting-ready
       sequence:
-      - action: scene.turn_on
-        metadata: {}
-        target:
-          entity_id: scene.primary_bedroom_wind_down
-        data: {}
-      - wait_for_trigger:
-        - trigger: state
-          entity_id:
-          - media_player.primary_bedroom_roku
-          to:
-          - playing
-        timeout:
-          hours: 1
-          minutes: 30
-          seconds: 0
-          milliseconds: 0
-      - action: scene.turn_on
-        metadata: {}
-        data: {}
-        target:
-          entity_id: scene.primary_bedroom_bedtime_wind_down
-    - conditions:
+      - action: script.primary_bedroom_getting_ready
+    - alias: Wind down when the show starts
+      conditions:
       - condition: trigger
-        id: bedtime-dim
+        id: wind-down
+      - alias: Not the menu, screensaver, or aquarium
+        condition: template
+        value_template: "{{ state_attr('media_player.primary_bedroom_roku', 'app_name')\n
+          \  not in ['Roku Dynamic Menu', 'Backdrops', 'Aquatic Life'] }}"
+      - alias: Bedtime lights still on (only wind down once)
+        condition: state
+        entity_id: light.primary_bedroom_main_light_switch
+        state: 'on'
+      - condition: time
+        after: '21:00:00'
+        before: 02:00:00
       sequence:
-      - action: scene.turn_on
-        metadata: {}
-        data: {}
+      - action: script.primary_bedroom_wind_down
+    - alias: Lights out
+      conditions:
+      - condition: or
+        conditions:
+        - condition: trigger
+          id: lights-out-timer
+        - condition: and
+          conditions:
+          - condition: trigger
+            id: lights-out-roku
+          - alias: Wind-down already ran
+            condition: state
+            entity_id: light.primary_bedroom_main_light_switch
+            state: 'off'
+          - condition: time
+            after: '21:10:00'
+            before: 04:00:00
+      sequence:
+      - action: script.primary_bedroom_lights_out
+    - alias: '8am: fan off'
+      conditions:
+      - condition: trigger
+        id: fan-off
+      sequence:
+      - action: input_select.select_option
+        continue_on_error: true
         target:
-          entity_id: scene.primary_bedroom_bedtime_lights_out
-  mode: single
+          entity_id: input_select.primary_bedroom_scene
+        data:
+          option: None
+      - action: fan.turn_off
+        continue_on_error: true
+        target:
+          entity_id: fan.primary_bedroom_fan
+  mode: queued
+  max: 5
 - id: garage_obstruction_auto_reboot
   alias: Garage Obstruction Auto-Reboot
   description: Reboots the stuck obstruction sensor after 1 minute of obstruction
@@ -1601,30 +1646,302 @@
   max: 5
 - id: '1784386568218'
   alias: Z-Wave Heartbeat
-  description: 'Hourly ping of mains-powered z-wave devices with the Production label.
-    Z-wave has no passive offline detection: a node is only marked dead when a command
-    to it fails, so an untouched device can stay "alive" indefinitely. Failed pings
-    mark the node dead within the hour, which trips the device offline alert. Successful
-    pings revive recovered nodes. Sleeping (battery) nodes are excluded — pings would
-    queue until wake and drain the battery for no signal.'
+  description: 'Two jobs, one automation. Sweep (hourly): ping mains-powered z-wave
+    devices with the Production label. Z-wave has no passive offline detection — a
+    node is only marked dead when a command to it fails, so an untouched device can
+    stay "alive" indefinitely. Failed pings mark the node dead within the hour, which
+    trips the device offline alert; successful pings revive recovered nodes. Sleeping
+    (battery) nodes are excluded — pings would queue until wake and drain the battery
+    for no signal. Pings are spaced 5s apart: the old no-delay burst congested the
+    mesh and false-killed the S2 shades (SPAN desync), the main source of offline
+    alerts (8/2026). Retry (on dead 2 min): re-ping just the dead nodes instead of
+    waiting up to an hour for the next sweep. False-dead nodes revive on the next
+    successful command, clearing well inside the offline alert''s 30-min delay_on;
+    genuinely dead nodes fail both retry passes and still alert. Revivals are logged
+    to the system event log.'
   triggers:
   - trigger: time_pattern
     minutes: '7'
+    id: sweep
+  - trigger: template
+    id: retry
+    value_template: "{{ states.sensor\n   | selectattr('entity_id', 'search', '_node_status$')\n
+      \  | selectattr('state', 'eq', 'dead')\n   | list | count > 0 }}"
+    for:
+      minutes: 2
   conditions: []
   actions:
   - variables:
-      ping_buttons: "{% set ns = namespace(buttons=[]) %} {% for d in label_devices('Production')
-        %}\n  {% set ents = device_entities(d) %}\n  {% set node_status = ents\n      |
-        select('search', '_node_status$')\n      | list | first | default(none) %}\n
-        \ {% set ping = ents\n      | select('search', '^button\\..*_ping$')\n      |
-        list | first | default(none) %}\n  {% if node_status and ping and states(node_status)
-        != 'asleep' %}\n    {% set ns.buttons = ns.buttons + [ping] %}\n  {% endif
-        %}\n{% endfor %} {{ ns.buttons }}"
+      targets: "{% set only_dead = trigger.id == 'retry' %} {% set ns = namespace(targets=[])
+        %} {% for d in label_devices('Production') %}\n  {% set ents = device_entities(d)
+        %}\n  {% set node_status = ents\n      | select('search', '_node_status$')\n
+        \     | list | first | default(none) %}\n  {% set ping = ents\n      | select('search',
+        '^button\\..*_ping$')\n      | list | first | default(none) %}\n  {% if node_status
+        and ping\n        and states(node_status) != 'asleep'\n        and (not only_dead
+        or states(node_status) == 'dead') %}\n    {% set ns.targets = ns.targets +
+        [{\n      'ping': ping,\n      'status': node_status,\n      'name': device_name(d)}]
+        %}\n  {% endif %}\n{% endfor %} {{ ns.targets }}"
   - repeat:
-      for_each: '{{ ping_buttons }}'
+      for_each: '{{ targets }}'
       sequence:
       - action: button.press
         target:
-          entity_id: '{{ repeat.item }}'
+          entity_id: '{{ repeat.item.ping }}'
         continue_on_error: true
+      - delay:
+          seconds: 5
+  - choose:
+    - conditions:
+      - condition: trigger
+        id: retry
+      sequence:
+      - delay:
+          seconds: 45
+      - repeat:
+          for_each: '{{ targets }}'
+          sequence:
+          - if:
+            - condition: template
+              value_template: '{{ states(repeat.item.status) == ''dead'' }}'
+            then:
+            - action: button.press
+              target:
+                entity_id: '{{ repeat.item.ping }}'
+              continue_on_error: true
+            - delay:
+                seconds: 5
+      - delay:
+          seconds: 45
+      - repeat:
+          for_each: '{{ targets }}'
+          sequence:
+          - if:
+            - condition: template
+              value_template: '{{ states(repeat.item.status) != ''dead'' }}'
+            then:
+            - action: logbook.log
+              data:
+                name: System
+                message: revived {{ repeat.item.name | lower }} — marked dead, answered
+                  retry ping
+                entity_id: input_boolean.log_event
+  mode: queued
+  max: 5
+- id: '1785005647547'
+  alias: Z-Wave Shade Position Sync
+  description: 'Keeps HA''s cover position in step with the physical shade. The SmartWings
+    z-wave shades sometimes lose the final position report, leaving HA on a stale
+    position (the Living Room Center sat at 40, an earlier partial, while physically
+    full open) or stuck in opening/closing. Two paths: reconcile 2 minutes after a
+    shade settles, and rescue one stuck mid-transition for 3 minutes. Refresh asks
+    the node to re-report, so it corrects the display once comms recover. It does
+    not stop reports being lost.
+
+    '
+  triggers:
+  - trigger: state
+    alias: Settled after a move
+    entity_id:
+    - cover.living_room_left_shade
+    - cover.living_room_center_shade
+    - cover.living_room_right_shade
+    - cover.kitchen_north_shade_outbound_bottom
+    - cover.kitchen_east_shade_outbound_bottom
+    to:
+    - open
+    - closed
+    for: 00:02:00
+    id: settled
+  - trigger: state
+    alias: Stuck mid-transition
+    entity_id:
+    - cover.living_room_left_shade
+    - cover.living_room_center_shade
+    - cover.living_room_right_shade
+    - cover.kitchen_north_shade_outbound_bottom
+    - cover.kitchen_east_shade_outbound_bottom
+    to:
+    - opening
+    - closing
+    for: 00:03:00
+    id: stuck
+  conditions: []
+  actions:
+  - alias: Pick targets, falling back to all shades on a manual run
+    variables:
+      all_shades:
+      - cover.living_room_left_shade
+      - cover.living_room_center_shade
+      - cover.living_room_right_shade
+      - cover.kitchen_north_shade_outbound_bottom
+      - cover.kitchen_east_shade_outbound_bottom
+      candidates: "{{ [trigger.entity_id]\n   if (trigger is defined and trigger is
+        not none\n       and trigger.entity_id is defined)\n   else all_shades }}\n"
+      targets: "{% set ns = namespace(keep=[]) %} {% for e in candidates %}\n  {%
+        set node_status = device_entities(device_id(e))\n     | select('search', '_node_status$')
+        | list | first | default('') %}\n  {% if node_status == '' or states(node_status)
+        != 'dead' %}\n    {% set ns.keep = ns.keep + [e] %}\n  {% endif %}\n{% endfor
+        %} {{ ns.keep }}\n"
+  - alias: Nothing reachable to refresh
+    condition: template
+    value_template: '{{ targets | count > 0 }}'
+  - alias: Ask the node to re-report its position
+    action: zwave_js.refresh_value
+    continue_on_error: true
+    target:
+      entity_id: '{{ targets }}'
+    data:
+      refresh_all_values: false
+  - alias: Log stuck rescues only, not routine reconciles
+    if:
+    - condition: template
+      value_template: '{{ trigger is defined and trigger is not none and trigger.id
+        == ''stuck'' }}
+
+        '
+    then:
+    - action: logbook.log
+      data:
+        name: System
+        message: 'refreshed {{ state_attr(trigger.entity_id, ''friendly_name'') |
+          lower }} position, stuck in {{ trigger.to_state.state }} for 3 minutes
+
+          '
+        entity_id: input_boolean.log_event
+- id: '1785600264080'
+  alias: Main Valve Reboot Watch
+  description: 'Temporary, for the Zooz support case. A reboot cycle doesn''t change
+    node status — it shows as constant z-wave chatter, with last_seen updating every
+    few seconds (measured 7/31: median 5s between updates, never quiet longer than
+    135s). Normal operation never sustains chatter beyond ~4 minutes. So: recent-contact
+    held for 15 straight minutes = cycle. Pushes at any hour so it can be filmed and
+    the voltage measured while it is happening. One push per episode. Delete when
+    the case closes.'
+  triggers:
+  - trigger: state
+    entity_id:
+    - binary_sensor.main_water_valve_recent_contact
+    to:
+    - 'on'
+    for:
+      minutes: 15
+  actions:
+  - action: notify.todd_gardner
+    data:
+      title: "\U0001F6BF Valve Reboot Cycle Detected"
+      message: "The main valve has been in constant z-wave chatter since {{ as_local(states.binary_sensor.main_valve_recent_contact.last_changed)\n
+        \  .strftime('%-I:%M %p') }} — this is the reboot cycle. Film it\nand take
+        the voltage reading now."
+      data:
+        tag: valve_reboot_watch
+        group: ha
+        push:
+          interruption-level: time-sensitive
+  - action: logbook.log
+    data:
+      name: System
+      message: "main valve reboot cycle detected, constant z-wave traffic since {{
+        as_local(states.binary_sensor.main_valve_recent_contact.last_changed)\n   .strftime('%-I:%M
+        %p') }}"
+      entity_id: input_boolean.log_event
   mode: single
+  max_exceeded: silent
+- id: '1785612812591'
+  alias: Turn off Sam's Bedroom
+  description: ''
+  triggers:
+  - trigger: state
+    entity_id:
+    - person.samantha_gardner
+    from:
+    - home
+  conditions: []
+  actions:
+  - action: homeassistant.turn_off
+    metadata: {}
+    data: {}
+    target:
+      entity_id:
+      - fan.sams_bedroom_sams_bedroom_ceiling_fan
+      - light.sams_bedroom_sams_bedroom_ceiling_fan
+      - light.sam_s_bedroom_sams_bedroom_fairy_light_outlet
+    continue_on_error: true
+  mode: single
+- id: '1787425573220'
+  alias: UPS PoE Load Shed
+  description: 'Shed nonessential PoE loads (Back Patio Camera, Downstairs AP, Upstairs
+    AP) after the rack UPS has been on battery 3 minutes; restore them once line power
+    is back. Back Office IW HD (port 3) and Main AP (port 14) stay up so basic Wi-Fi
+    keeps working. The HA-start trigger covers the emergency shutdown path: when UPS
+    <20% shuts down the HA host, restore runs at next boot after power returns. Branches
+    key on current UPS state (not trigger.id) so the startup trigger routes to the
+    right branch.'
+  triggers:
+  - trigger: state
+    entity_id: binary_sensor.rack_ups_status
+    to: 'off'
+    for:
+      minutes: 3
+    id: on_battery
+  - trigger: state
+    entity_id: binary_sensor.rack_ups_status
+    to: 'on'
+    for:
+      minutes: 2
+    id: restored
+  - trigger: homeassistant
+    event: start
+    id: startup
+  conditions: []
+  actions:
+  - choose:
+    - conditions:
+      - condition: state
+        entity_id: binary_sensor.rack_ups_status
+        state: 'off'
+      sequence:
+      - action: logbook.log
+        data:
+          name: System
+          message: ups on battery - shedding poe loads (camera, downstairs/upstairs
+            aps)
+          entity_id: input_boolean.log_event
+        continue_on_error: true
+      - action: switch.turn_off
+        target:
+          entity_id:
+          - switch.usw_pro_max_16_poe_port_5_poe
+          - switch.usw_pro_max_16_poe_port_15_poe
+          - switch.usw_pro_max_16_poe_port_16_poe
+        continue_on_error: true
+    - conditions:
+      - condition: state
+        entity_id: binary_sensor.rack_ups_status
+        state: 'on'
+      - condition: or
+        conditions:
+        - condition: state
+          entity_id: switch.usw_pro_max_16_poe_port_5_poe
+          state: 'off'
+        - condition: state
+          entity_id: switch.usw_pro_max_16_poe_port_15_poe
+          state: 'off'
+        - condition: state
+          entity_id: switch.usw_pro_max_16_poe_port_16_poe
+          state: 'off'
+      sequence:
+      - action: logbook.log
+        data:
+          name: System
+          message: line power restored - restoring poe loads
+          entity_id: input_boolean.log_event
+        continue_on_error: true
+      - action: switch.turn_on
+        target:
+          entity_id:
+          - switch.usw_pro_max_16_poe_port_5_poe
+          - switch.usw_pro_max_16_poe_port_15_poe
+          - switch.usw_pro_max_16_poe_port_16_poe
+        continue_on_error: true
+  mode: queued
+  max: 5
