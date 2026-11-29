@@ -1,0 +1,20 @@
+# Back Patio
+# Area
+---
+homeassistant:
+  customize:
+    package.node_anchors:
+      pkg: &package
+        package: area/back_patio
+
+    binary_sensor.back_patio_camera_active:
+      <<: *package
+
+template:
+  - binary_sensor:
+      - name: Back Patio Camera Active
+        unique_id: back_patio_camera_active
+        state: >
+          {{ states('sensor.back_patio_back_patio_all_active_count') | int(0) > 0 }}
+        delay_off:
+          seconds: 30

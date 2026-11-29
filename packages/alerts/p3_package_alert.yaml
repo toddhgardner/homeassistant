@@ -4,7 +4,6 @@
 # Monitor the availability of the entities defined by packages. This helps find
 # misconfigurations
 ---
-
 homeassistant:
   customize:
     package.node_anchors:
@@ -44,16 +43,15 @@ template:
           title: ⚙️ Package entity unavailable
           message: >
             {% set active_entities = this.attributes.get('active_entities', []) %}
-            {% set entity_count = active_entities | count %}
-            {% if entity_count == 0 %}
+            {% if active_entities | count == 0 %}
               All package entities online.
             {% else %}
-              {% set entity_first = active_entities | first %}
-              {% if entity_count == 1 %}
-                {{ state_attr(entity_first, 'friendly_name') }} is {{ states(entity_first, rounded=True, with_unit=True) }}.
-              {% else %}
-                {{ state_attr(entity_first, 'friendly_name') }} and {{ entity_count - 1 }} others are unavailable.
-              {% endif %}
+              {% set ns = namespace(parts=[]) %}
+              {% for e in active_entities %}
+                {% set ns.parts = ns.parts + [state_attr(e, 'friendly_name')
+                  ~ ' is ' ~ states(e)] %}
+              {% endfor %}
+              {{ ns.parts | join(', ') }}.
             {% endif %}
           source_entity_id: >
             {% set active_entities = this.attributes.get('active_entities', []) %}
@@ -70,7 +68,8 @@ alert:
     state: "on"
     can_acknowledge: true
     skip_first: false
-    notifiers: persistent_notification
+    notifiers:
+      - persistent_notification
     repeat:
       - 1440
     title: >

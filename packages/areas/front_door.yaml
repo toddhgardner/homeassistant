@@ -1,7 +1,6 @@
 # Front Door
 # Area
 ---
-
 homeassistant:
   customize:
     package.node_anchors:
@@ -13,25 +12,14 @@ homeassistant:
 
 template:
   - binary_sensor:
-
-    - name: Front Door Camera Active
-      unique_id: front_door_camera_active
-      variables:
-        active_triggers: [
-          'binary_sensor.front_door_camera_motion',
-          'binary_sensor.front_door_camera_package',
-          'binary_sensor.front_door_camera_person',
-          'binary_sensor.front_door_camera_pet',
-          'binary_sensor.front_door_camera_vehicle',
-          'binary_sensor.front_door_camera_visitor'
-        ]
-      state: >
-        {{ states.binary_sensor
-          | selectattr('entity_id', 'in', active_triggers)
-          | selectattr('state', 'eq', 'on')
-          | list | count > 0 }}
-      delay_off:
-        seconds: 30
+      - name: Front Door Camera Active
+        unique_id: front_door_camera_active
+        state: >
+          {{ states('sensor.front_yard_front_door_all_active_count') | int(0) > 0
+            or is_state('binary_sensor.front_door_camera_visitor', 'on')
+            or is_state('binary_sensor.front_door_camera_package', 'on') }}
+        delay_off:
+          seconds: 30
 
   - trigger:
       - platform: state

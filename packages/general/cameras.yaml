@@ -1,0 +1,37 @@
+# Cameras
+# Frigate activity for the dashboard badge
+---
+homeassistant:
+  customize:
+    package.node_anchors:
+      pkg: &package
+        package: general/cameras
+
+    binary_sensor.camera_activity:
+      <<: *package
+
+template:
+  - trigger:
+      - platform: state
+        entity_id:
+          - sensor.front_yard_front_door_review_status
+          - sensor.back_patio_back_patio_review_status
+        to:
+          - "ALERT"
+          - "DETECTION"
+      - platform: state
+        entity_id:
+          - sensor.front_yard_front_door_review_status
+          - sensor.back_patio_back_patio_review_status
+        to: "NONE"
+    binary_sensor:
+      - name: >
+          {% if trigger is defined and 'front_door' in trigger.entity_id %}Front Door
+          {% elif trigger is defined %}Back Patio
+          {% else %}Camera Activity{% endif %}
+        unique_id: camera_activity
+        icon: mdi:cctv
+        state: "true"
+        auto_off: "00:30:00"
+        attributes:
+          last_event: "{{ now().isoformat() }}"

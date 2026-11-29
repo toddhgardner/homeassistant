@@ -1,0 +1,55 @@
+# Hot Tub Chemicals Alert
+# Alerts
+#
+# No chemical change scanned 28 days after the last one. The replace todo
+# files at 25 and is due at 28; this is the escalation. Todd only.
+---
+homeassistant:
+  customize:
+    package.node_anchors:
+      pkg: &package
+        package: alerts/p3_hot_tub_chemicals_alert
+
+    alert.p3_hot_tub_chemicals:
+      <<: *package
+    binary_sensor.p3_hot_tub_chemicals_trigger:
+      <<: *package
+
+template:
+  - binary_sensor:
+      - name: P3 Hot Tub Chemicals Trigger
+        unique_id: p3_hot_tub_chemicals_trigger
+        state: "{{ states('sensor.hot_tub_chemical_age') | int(0) >= 28 }}"
+        attributes:
+          device_class: problem
+          title: 🛁 Hot tub chemicals overdue
+          message: >
+            Last changed {{ states('sensor.hot_tub_chemical_age') }} days ago.
+            Replace the SmartChlor cartridge and scan the Chemicals Changed tag.
+          source_entity_id: sensor.hot_tub_chemical_age
+
+alert:
+  p3_hot_tub_chemicals:
+    name: Hot Tub Chemicals
+    entity_id: binary_sensor.p3_hot_tub_chemicals_trigger
+    state: "on"
+    can_acknowledge: true
+    skip_first: false
+    notifiers:
+      - persistent_notification
+    repeat:
+      - 1440
+    title: >
+      {{ state_attr('binary_sensor.p3_hot_tub_chemicals_trigger', 'title') }}
+    message: >
+      {{ state_attr('binary_sensor.p3_hot_tub_chemicals_trigger', 'message') }}
+    done_message: >
+      Recovered at {{ as_local(states.binary_sensor.p3_hot_tub_chemicals_trigger.last_changed).strftime('%a %b %-d, %-I:%M %p') }}
+    data:
+      tag: p3_hot_tub_chemicals
+      group: ha
+      url: /dashboard-lavender/alerts
+      actions:
+        - action: alert.p3_hot_tub_chemicals.mute
+          title: "Mute"
+          icon: "sfsymbols:bell.slash"
