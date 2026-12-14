@@ -2,7 +2,6 @@
 # Alerts
 #
 ---
-
 homeassistant:
   customize:
     package.node_anchors:
@@ -33,8 +32,8 @@ template:
             | selectattr('entity_id', 'in', location_permission_list)
             | rejectattr('state', 'in', ['unavailable', 'unknown', 'none'])
             | list | count > 0 }}
+        device_class: problem
         attributes:
-          device_class: problem
           monitored_entities: >
             {{ location_permission_list }}
           active_entities: >
@@ -86,10 +85,11 @@ alert:
   p3_family_location:
     name: Family Location
     entity_id: binary_sensor.p3_family_location_trigger
-    state: 'on'
+    state: "on"
     can_acknowledge: true
     skip_first: false
-    notifiers: persistent_notification
+    notifiers:
+      - persistent_notification
     repeat:
       - 60
       - 1440

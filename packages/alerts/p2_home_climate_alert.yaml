@@ -2,7 +2,6 @@
 # Alerts
 #
 ---
-
 homeassistant:
   customize:
     package.node_anchors:
@@ -31,8 +30,8 @@ template:
             | selectattr('attributes.device_class', 'eq', 'problem')
             | rejectattr('state', 'in', ['unknown', 'unavailable', 'none'])
             | list | count > 0}}
+        device_class: problem
         attributes:
-          device_class: problem
           monitored_entities: >
             {% set labeled_entities = label_entities(label) %}
             {{ states.binary_sensor
@@ -99,10 +98,11 @@ alert:
   p2_home_climate:
     name: Home Climate
     entity_id: binary_sensor.p2_home_climate_trigger
-    state: 'on'
+    state: "on"
     can_acknowledge: true
     skip_first: false
-    notifiers: persistent_notification
+    notifiers:
+      - persistent_notification
     repeat:
       - 1440
     title: >
@@ -118,5 +118,5 @@ alert:
       url: /dashboard-lavender/alerts
       actions:
         - action: alert.p2_home_climate.mute
-          title: 'Mute'
-          icon: 'sfsymbols:bell.slash'
+          title: "Mute"
+          icon: "sfsymbols:bell.slash"

@@ -10,7 +10,6 @@
 # closed. It keeps firing while the danger exists, and covers a dead node,
 # a mid-travel stall, or anything else a one-shot verify would miss.
 ---
-
 homeassistant:
   customize:
     package.node_anchors:
@@ -40,8 +39,8 @@ template:
         availability: >
           {{ not is_state(jammed, ['unknown', 'unavailable', 'none']) and
              not is_state(valve, ['unknown', 'unavailable', 'none']) }}
+        device_class: problem
         attributes:
-          device_class: problem
           monitored_entities: >
             {{ [valve, jammed, leak] }}
           title: >
@@ -63,10 +62,11 @@ alert:
   p1_main_water_valve:
     name: Main Water Valve
     entity_id: binary_sensor.p1_main_water_valve_trigger
-    state: 'on'
+    state: "on"
     can_acknowledge: true
     skip_first: false
-    notifiers: p1_alert
+    notifiers:
+      - p1_alert
     repeat: 30
     title: >
       {{ state_attr('binary_sensor.p1_main_water_valve_trigger', 'title') }}

@@ -12,14 +12,14 @@ homeassistant:
 
 template:
   - trigger:
-      - platform: state
+      - trigger: state
         entity_id:
           - sensor.front_yard_front_door_review_status
           - sensor.back_patio_back_patio_review_status
         to:
           - "ALERT"
           - "DETECTION"
-      - platform: state
+      - trigger: state
         entity_id:
           - sensor.front_yard_front_door_review_status
           - sensor.back_patio_back_patio_review_status

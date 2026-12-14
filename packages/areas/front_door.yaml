@@ -22,11 +22,11 @@ template:
           seconds: 30
 
   - trigger:
-      - platform: state
+      - trigger: state
         entity_id: binary_sensor.front_door_camera_package
         to: "on"
         id: package_detected
-      - platform: state
+      - trigger: state
         entity_id: binary_sensor.alarm_panel_front_door
         to: "on"
         id: door_opened

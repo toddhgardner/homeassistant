@@ -7,6 +7,8 @@
       source_switch: switch.back_office_lightswitch
       linked_entities:
       - switch.back_office_wall_lights_outlet
+      - switch.back_office_back_office_lamp_outlet
+      - switch.back_office_back_office_lego_outlet
 - id: '1764033059754'
   alias: Back Patio Auto Link Switch
   description: ''
@@ -160,78 +162,164 @@
           milliseconds: 0
   mode: restart
 - id: '1764293728906'
-  alias: Theater Lighting
-  description: ''
+  alias: Theater Controller
+  description: 'Theater lights and the basement dehumidifier, driven by the theater
+    Apple TV. A show starts (in an app, not the home screen or screensaver): Playing
+    scene and dehumidifier off (it''s loud). Paused or stopped for 3s (Disney+ reports
+    a pause as idle): Paused scene. Turned off for 10s: dehumidifier back on, and
+    Full scene unless it fell asleep on its own after sitting idle. Back on the home
+    screen for 5 min: dehumidifier back on. 8am: scene tracker back to None, and the
+    dehumidifier back on if anything left it off. The lounge shade belongs to the
+    Theater Shade Controller. The media_player triggers ignore the unavailable-to-off
+    blip of a reload or restart.'
   triggers:
-  - alias: Theater AppleTV is playing
-    trigger: state
-    id: playing
-    entity_id:
-    - media_player.home_theater
-    to: playing
-    for:
-      hours: 0
-      minutes: 0
-      seconds: 2
-  - trigger: state
-    alias: Theater AppleTV is paused/idle
-    id: pause
-    entity_id:
-    - media_player.home_theater
-    to:
-    - paused
-    - idle
-    not_from:
-    - unknown
-    for:
-      seconds: 2
-  - trigger: state
-    alias: Theater AppleTV is off
-    id: standby
-    entity_id:
-    - media_player.home_theater
-    to:
-    - standby
-    - 'off'
-    not_from:
-    - unknown
+  - trigger: media_player.started_playing
+    alias: A show starts
+    target:
+      entity_id: media_player.home_theater
+    id: show-started
+  - trigger: media_player.paused_playing
+    alias: Paused for 3s
+    target:
+      entity_id: media_player.home_theater
+    options:
+      for: 00:00:03
+    id: paused
+  - trigger: media_player.stopped_playing
+    alias: Stopped for 3s (Disney+ reports a pause as idle)
+    target:
+      entity_id: media_player.home_theater
+    options:
+      for: 00:00:03
+    id: stopped
+  - trigger: media_player.turned_off
+    alias: Turned off for 10s
+    target:
+      entity_id: media_player.home_theater
+    options:
+      for: 00:00:10
+    id: turned-off
+  - trigger: media_player.stopped_playing
+    alias: Not playing for 5 min
+    target:
+      entity_id: media_player.home_theater
+    options:
+      for: 00:05:00
+    id: done
+  - trigger: time
+    alias: 8am safety net
+    at: 08:00:00
+    id: daily
   conditions: []
   actions:
   - choose:
-    - conditions:
+    - alias: Show started
+      conditions:
+      - condition: trigger
+        id: show-started
+      - alias: A show in an app, not the home screen or screensaver
+        condition: template
+        value_template: "{{ state_attr('media_player.home_theater', 'app_id')\n   not
+          in [none, ''] }}"
+      sequence:
+      - alias: Lights down once per show (playback blips re-fire this trigger)
+        if:
+        - condition: not
+          conditions:
+          - condition: state
+            entity_id: input_select.theater_scene
+            state: Playing
+        then:
+        - action: script.theater_scene_2
+          data:
+            scene: Playing
+      - action: switch.turn_off
+        continue_on_error: true
+        target:
+          entity_id: switch.utility_dehumidifier_outlet
+    - alias: Paused or stopped
+      conditions:
       - condition: trigger
         id:
-        - playing
+        - paused
+        - stopped
       sequence:
-      - action: scene.turn_on
-        metadata: {}
+      - action: script.theater_scene_2
         data:
-          transition: 4
-        target:
-          entity_id: scene.theater_lights_playing
-    - conditions:
+          scene: Paused
+    - alias: Turned off, dehumidifier back on (and lights up if it was just in use)
+      conditions:
       - condition: trigger
-        id:
-        - pause
+        id: turned-off
       sequence:
-      - action: scene.turn_on
-        metadata: {}
-        data:
-          transition: 4
-        target:
-          entity_id: scene.theater_lights_paused
-    - conditions:
+      - alias: Lights up, unless it fell asleep on its own after sitting idle
+        if:
+        - condition: template
+          value_template: "{{ trigger.from_state.state != 'idle'\n   or now() - trigger.from_state.last_changed
+            < timedelta(minutes=10) }}"
+        then:
+        - action: script.theater_scene_2
+          data:
+            scene: Full
+      - if:
+        - condition: state
+          entity_id: switch.utility_dehumidifier_outlet
+          state: 'off'
+        then:
+        - action: switch.turn_on
+          continue_on_error: true
+          target:
+            entity_id: switch.utility_dehumidifier_outlet
+    - alias: Done watching, dehumidifier back on
+      conditions:
       - condition: trigger
-        id:
-        - standby
+        id: done
+      - condition: state
+        entity_id: switch.utility_dehumidifier_outlet
+        state: 'off'
+      - alias: Not while something is playing or paused
+        condition: not
+        conditions:
+        - condition: state
+          entity_id: media_player.home_theater
+          state:
+          - playing
+          - paused
       sequence:
-      - action: scene.turn_on
-        metadata: {}
-        data:
-          transition: 4
+      - action: switch.turn_on
+        continue_on_error: true
         target:
-          entity_id: scene.theater_lights_full
-  mode: single
+          entity_id: switch.utility_dehumidifier_outlet
+    - alias: 8am reset (scene tracker to None, dehumidifier back on)
+      conditions:
+      - condition: trigger
+        id: daily
+      - alias: Not while something is playing or paused
+        condition: not
+        conditions:
+        - condition: state
+          entity_id: media_player.home_theater
+          state:
+          - playing
+          - paused
+      sequence:
+      - action: input_select.select_option
+        continue_on_error: true
+        target:
+          entity_id: input_select.theater_scene
+        data:
+          option: None
+      - if:
+        - condition: state
+          entity_id: switch.utility_dehumidifier_outlet
+          state: 'off'
+        then:
+        - action: switch.turn_on
+          continue_on_error: true
+          target:
+            entity_id: switch.utility_dehumidifier_outlet
+  mode: queued
+  max: 5
 - id: '1764639787851'
   alias: Laundry Finished
   description: ''
@@ -268,174 +356,98 @@
         %-d, %-I:%M %p') }}
   mode: single
 - id: '1764726731546'
-  alias: Exterior Lights Controller
-  description: 'On during nighttime active hours. Stays on indefinitely when someone
-    is nearby but not home. Skips entirely when household is out of town.
+  alias: Front Yard Light Controller
+  description: 'Front yard lights on while it is dark and the household is awake.
+    After the household sleeps they stay on while someone is nearby but not home,
+    and go off once nobody is. Turning on is skipped while the household is out of
+    town; turning off never is. Targets every light in the Front Yard area.
 
     '
   triggers:
   - trigger: state
-    entity_id:
-    - binary_sensor.night_time
-    to:
-    - 'on'
+    entity_id: binary_sensor.night_time
+    to: 'on'
+    for: 00:05:00
     id: night-on
-    for:
-      hours: 0
-      minutes: 5
-      seconds: 0
   - trigger: state
     entity_id: binary_sensor.night_time
     to: 'off'
     id: night-off
   - trigger: state
-    entity_id: schedule.active_hours
+    entity_id: binary_sensor.household_awake
     to: 'on'
-    id: active-on
+    id: awake-on
   - trigger: state
-    entity_id: schedule.active_hours
+    entity_id: binary_sensor.household_awake
     to: 'off'
-    id: active-off
-  - trigger: template
-    value_template: "{% set ns = namespace(nearby_away=false) %} {% for person in
-      expand('group.household') %}\n  {% if person.state != 'home'\n     and distance('zone.home',
-      person.entity_id) | float(999) < 80 %}\n    {% set ns.nearby_away = true %}\n
-      \ {% endif %}\n{% endfor %} {{ not ns.nearby_away }}\n"
+    id: awake-off
+  - trigger: state
+    entity_id: binary_sensor.household_nearby
+    to: 'off'
     for: 00:05:00
-    id: person-arrived
-    alias: Household in town and home
-  conditions:
-  - condition: state
-    entity_id: binary_sensor.household_in_town
-    state: 'on'
+    id: nobody-nearby
+  conditions: []
   actions:
   - choose:
     - conditions:
       - condition: trigger
         id:
         - night-on
-        - active-on
+        - awake-on
+      - condition: state
+        entity_id: binary_sensor.household_in_town
+        state: 'on'
       - condition: state
         entity_id: binary_sensor.night_time
         state: 'on'
       - condition: state
-        entity_id: schedule.active_hours
+        entity_id: binary_sensor.household_awake
         state: 'on'
       sequence:
       - action: light.turn_on
         target:
-          entity_id: light.front_yard_lights
+          area_id: lawn
     - conditions:
       - condition: trigger
         id:
-        - active-off
-        - person-arrived
+        - night-off
+        - awake-off
+        - nobody-nearby
       - condition: or
         conditions:
         - condition: state
           entity_id: binary_sensor.night_time
           state: 'off'
-        - condition: state
-          entity_id: schedule.active_hours
-          state: 'off'
-      - condition: template
-        value_template: "{% set ns = namespace(nearby_away=false) %} {% for person
-          in expand('group.household') %}\n  {% if person.state != 'home'\n     and
-          distance('zone.home', person.entity_id) | float(999) < 50 %}\n    {% set
-          ns.nearby_away = true %}\n  {% endif %}\n{% endfor %} {{ not ns.nearby_away
-          }}\n"
+        - condition: and
+          conditions:
+          - condition: state
+            entity_id: binary_sensor.household_awake
+            state: 'off'
+          - condition: state
+            entity_id: binary_sensor.household_nearby
+            state: 'off'
       sequence:
       - action: light.turn_off
         target:
-          entity_id: light.front_yard_lights
-    - conditions:
-      - condition: trigger
-        id:
-        - night-off
-      sequence:
-      - action: light.turn_off
-        target:
-          entity_id: light.front_yard_lights
+          area_id: lawn
   mode: restart
 - id: '1764802704899'
   alias: Package Delivery
-  description: ''
+  description: Notify people at home when the front door camera sees a package.
   triggers:
-  - type: turned_on
-    device_id: 8a5b41055f4819e66ef5523904298087
-    entity_id: 90c994fce7e9a9c50a0c2d5c1c7164da
-    domain: binary_sensor
-    trigger: device
+  - trigger: state
+    entity_id: binary_sensor.front_door_camera_package
+    to: 'on'
   conditions:
   - condition: state
     entity_id: schedule.active_hours
     state: 'on'
   actions:
   - action: script.notify_at_home
-    metadata: {}
     data:
       title: Package at the front door
-      message: 'Delivered at {{ as_local(states.binary_sensor.reolink_doorbell_package.last_changed).strftime(''%a
-        %b %-d, %-I:%M %p'') }} '
-  mode: single
-- id: '1765158084170'
-  alias: Isabelle Curfew
-  description: ''
-  triggers:
-  - trigger: time
-    at: '21:00:00'
-    id: time
-  - trigger: numeric_state
-    entity_id:
-    - sensor.izzys_iphone_battery_level
-    below: 20
-    id: battery
-  conditions:
-  - condition: not
-    conditions:
-    - condition: state
-      entity_id: person.isabelle_gardner
-      state:
-      - home
-  - alias: Has not run in 8 hours
-    condition: template
-    value_template: '{{ this.attributes.last_triggered is none or (now() - this.attributes.last_triggered).total_seconds()
-      > 28800 }}'
-  actions:
-  - choose:
-    - conditions:
-      - condition: trigger
-        id:
-        - time
-      sequence:
-      - variables:
-          message: Your curfew is in 30 minutes. Time to head home.
-          title: Curfew Warning
-    - conditions:
-      - condition: trigger
-        id:
-        - battery
-      sequence:
-      - variables:
-          message: Your battery is low. Check in with your parents on your plans.
-          title: Battery Warning
-  - action: notify.izzy_gardner
-    metadata: {}
-    data:
-      message: '{{ message }}'
-      title: '{{ title }}'
-      data:
-        tag: curfew
-        push:
-          interruption-level: critical
-  - action: notify.parents
-    metadata: {}
-    data:
-      message: Isabelle is away with {{ states('sensor.izzys_iphone_battery_level',
-        with_unit=True) }} battery
-      title: Isabelle Curfew Warning
-      data:
-        tag: isabelle_curfew
+      message: Delivered at {{ as_local(trigger.to_state.last_changed).strftime('%a
+        %b %-d, %-I:%M %p') }}
   mode: single
 - id: '1765643563654'
   alias: Refresh stale locations
@@ -443,176 +455,84 @@
   triggers:
   - alias: Todd's location is stale
     trigger: template
-    value_template: '{% set last_updated = states[state_attr(''person.todd_gardner'',
-      ''device_trackers'')[0]].last_updated %}
-
-      {{ (now() - last_updated).total_seconds() >= 86400 }}
-
-      '
+    value_template: "{% set trackers = state_attr('person.todd_gardner', 'device_trackers')
+      or [] %} {{ trackers | count > 0 and states[trackers[0]] is not none\n   and
+      (now() - states[trackers[0]].last_updated).total_seconds() >= 86400 }}"
     id: todd
   - alias: Sam's location is stale
     trigger: template
-    value_template: '{% set last_updated = states[state_attr(''person.samantha_gardner'',
-      ''device_trackers'')[0]].last_updated %}
-
-      {{ (now() - last_updated).total_seconds() >= 86400 }}
-
-      '
+    value_template: "{% set trackers = state_attr('person.samantha_gardner', 'device_trackers')
+      or [] %} {{ trackers | count > 0 and states[trackers[0]] is not none\n   and
+      (now() - states[trackers[0]].last_updated).total_seconds() >= 86400 }}"
     id: sam
   - alias: Izzy's location is stale
     trigger: template
-    value_template: '{% set last_updated = states[state_attr(''person.isabelle'',
-      ''device_trackers'')[0]].last_updated %}
-
-      {{ (now() - last_updated).total_seconds() >= 86400 }}'
+    value_template: "{% set trackers = state_attr('person.isabelle_gardner', 'device_trackers')
+      or [] %} {{ trackers | count > 0 and states[trackers[0]] is not none\n   and
+      (now() - states[trackers[0]].last_updated).total_seconds() >= 86400 }}"
     id: izzy
   - alias: Erin's location is stale
     trigger: template
-    value_template: '{% set last_updated = states[state_attr(''person.erin'', ''device_trackers'')[0]].last_updated
-      %}
-
-      {{ (now() - last_updated).total_seconds() >= 86400 }}
-
-      '
+    value_template: "{% set trackers = state_attr('person.erin_gardner', 'device_trackers')
+      or [] %} {{ trackers | count > 0 and states[trackers[0]] is not none\n   and
+      (now() - states[trackers[0]].last_updated).total_seconds() >= 86400 }}"
     id: erin
   conditions: []
   actions:
   - choose:
     - conditions:
       - condition: trigger
-        id:
-        - todd
+        id: todd
       sequence:
       - action: notify.todd_gardner
-        metadata: {}
         data:
           message: request_location_update
-        alias: Send Todd's iPhone request_location_update
     - conditions:
       - condition: trigger
-        id:
-        - sam
+        id: sam
       sequence:
       - action: notify.sam_gardner
-        metadata: {}
         data:
           message: request_location_update
-        alias: Send Sams's iPhone request_location_update
     - conditions:
       - condition: trigger
-        id:
-        - izzy
+        id: izzy
       sequence:
       - action: notify.izzy_gardner
-        metadata: {}
         data:
           message: request_location_update
-        alias: Send Izzy's iPhone request_location_update
     - conditions:
       - condition: trigger
-        id:
-        - erin
+        id: erin
       sequence:
       - action: notify.erin_gardner
-        metadata: {}
         data:
           message: request_location_update
-        alias: Send Erin's iPhone request_location_update
   - action: notify.email_todd_gardner
-    metadata: {}
     data:
       title: Location stale for {{ trigger.id }}
       message: Attempting to update
   mode: parallel
   max: 10
-- id: '1766264549085'
-  alias: Front Yard Switch Scene Controller
-  description: Double-clicking the front yard light switches will toggle all the lights
-    in the group
-  triggers:
-  - device_id: d18033b7b21556006da4ece52a4b6fa3
-    domain: zwave_js
-    type: event.value_notification.central_scene
-    property: scene
-    property_key: '001'
-    endpoint: 0
-    command_class: 91
-    subtype: Endpoint 0 Scene 001
-    trigger: device
-    value: 3
-    id: front porch double on
-    alias: Front Porch double on
-  - device_id: d18033b7b21556006da4ece52a4b6fa3
-    domain: zwave_js
-    type: event.value_notification.central_scene
-    property: scene
-    property_key: '002'
-    endpoint: 0
-    command_class: 91
-    subtype: Endpoint 0 Scene 002
-    trigger: device
-    id: front porch double off
-    value: 3
-    alias: Front Porch double off
-  - device_id: 278676596e2d8c388c77febb73dfa567
-    domain: zwave_js
-    type: event.value_notification.central_scene
-    property: scene
-    property_key: '001'
-    endpoint: 0
-    command_class: 91
-    subtype: Endpoint 0 Scene 001
-    trigger: device
-    value: 3
-    id: garage double on
-    alias: Garage Outside double on
-  - alias: Garage Outside double off
-    device_id: 278676596e2d8c388c77febb73dfa567
-    domain: zwave_js
-    type: event.value_notification.central_scene
-    property: scene
-    property_key: '002'
-    endpoint: 0
-    command_class: 91
-    subtype: Endpoint 0 Scene 002
-    trigger: device
-    id: garage double off
-    value: 3
-  conditions: []
-  actions:
-  - choose:
-    - conditions:
-      - condition: trigger
-        id:
-        - front porch double on
-        - garage double on
-      sequence:
-      - action: light.turn_on
-        metadata: {}
-        target:
-          entity_id: light.front_yard_lights
-        data: {}
-    - conditions:
-      - condition: trigger
-        id:
-        - front porch double off
-        - garage double off
-      sequence:
-      - action: light.turn_off
-        metadata: {}
-        target:
-          entity_id: light.front_yard_lights
-        data: {}
-  mode: single
 - id: '1766516688126'
   alias: Low Battery Check
-  description: Check Production devices daily at 6am for batteries and add any that
-    have less than 20% remaining to the maintenance list. Completes open battery items
-    once the battery recovers above 40%. Skips entirely when household is out of town.
-    Runs before the 8am maintenance email so new items make that day's digest.
+  description: 'Daily at 6am and on any Production battery recovering above 40%: adds
+    "Change battery in <device>" for batteries at 20% or less, once; completes the
+    open item once the battery recovers above 40% and logs the change to the house
+    calendar. Skips when the household is out of town. No notification; the Maintenance
+    to-do on the dashboard is the signal.'
   triggers:
   - trigger: time
     at: 06:00:00
+  - trigger: battery.level_crossed_threshold
+    target:
+      label_id: production
+    options:
+      threshold:
+        type: above
+        value:
+          number: 40
+      for: 00:05:00
   conditions:
   - condition: state
     entity_id: binary_sensor.household_in_town
@@ -628,7 +548,7 @@
   - variables:
       existing_texts: '{{ uncompleted_maintenance_items[''todo.maintenance''][''items'']
         | map(attribute=''summary'') | list }}'
-      low_batteries: "{% set ns = namespace(devices=[]) %}\n{% for device_id in label_devices(battery_label)
+      low_batteries: "{% set ns = namespace(devices=[]) %} {% for device_id in label_devices(battery_label)
         | reject('in', label_devices(exempt_label)) | list %}\n  {% set device_battery
         = states.sensor\n    | selectattr('entity_id', 'in', device_entities(device_id))\n
         \   | rejectattr('state', 'in', ['unknown', 'unavailable', 'none'])\n    |
@@ -640,8 +560,8 @@
         + [{\n        'device_id': device_id,\n        'device_name': device_name,\n
         \       'entity_id': device_battery.entity_id,\n        'battery_level': battery_level,\n
         \       'text': item_text,\n        'is_active': item_text in existing_texts\n
-        \     }] %}\n    {% endif %}\n  {% endif %}\n{% endfor %}\n{{ ns.devices }}\n"
-      resolved_batteries: "{% set ns = namespace(items=[]) %}\n{% for device_id in
+        \     }] %}\n    {% endif %}\n  {% endif %}\n{% endfor %} {{ ns.devices }}"
+      resolved_batteries: "{% set ns = namespace(items=[]) %} {% for device_id in
         label_devices(battery_label) | reject('in', label_devices(exempt_label)) |
         list %}\n  {% set device_battery = states.sensor\n    | selectattr('entity_id',
         'in', device_entities(device_id))\n    | rejectattr('state', 'in', ['unknown',
@@ -650,8 +570,10 @@
         %}\n    {% set battery_level = device_battery.state | float(-1) %}\n    {%
         set item_text = 'Change battery in ' ~ device_name(device_id) %}\n    {% if
         battery_level >= clear_limit and item_text in existing_texts %}\n      {%
-        set ns.items = ns.items + [{'text': item_text, 'battery_level': battery_level}]
-        %}\n    {% endif %}\n  {% endif %}\n{% endfor %}\n{{ ns.items }}\n"
+        set ns.items = ns.items + [{\n        'text': item_text,\n        'device_name':
+        device_name(device_id),\n        'entity_id': device_battery.entity_id,\n
+        \       'battery_level': battery_level\n      }] %}\n    {% endif %}\n  {%
+        endif %}\n{% endfor %} {{ ns.items }}"
   - repeat:
       for_each: '{{ resolved_batteries }}'
       sequence:
@@ -661,7 +583,15 @@
         data:
           item: '{{ repeat.item.text }}'
           status: completed
-        note: Battery recovered above clear_limit, close out the todo item.
+      - action: calendar.create_event
+        target:
+          entity_id: calendar.house_log
+        data:
+          summary: 'Changed battery: {{ repeat.item.device_name }}'
+          description: '{{ repeat.item.entity_id }} back to {{ repeat.item.battery_level
+            }}%.'
+          start_date: '{{ now().date() }}'
+          end_date: '{{ now().date() + timedelta(days=1) }}'
   - repeat:
       for_each: '{{ low_batteries | selectattr(''is_active'', ''eq'', false) | list
         }}'
@@ -673,30 +603,17 @@
           item: '{{ repeat.item.text }}'
           description: Battery at {{ repeat.item.battery_level }}% ({{ repeat.item.entity_id
             }})
-          due_date: '{{ (now() + timedelta(days=7)).strftime(''%Y-%m-%d'') }}'
-  - if:
-    - condition: template
-      value_template: '{{ low_batteries | length > 0 }}'
-      alias: If any low batteries found
-    then:
-    - action: notify.maintenance_notice
-      data:
-        title: "\U0001FAAB {{ low_batteries | length }} devices have low battery"
-        message: 'The following Production devices have low batteries:
-
-          {% for item in low_batteries %} • {{ item.device_name }}: {{ item.battery_level
-          }}%
-
-          {% endfor %}'
+          due_date: '{{ now().date() + timedelta(days=7) }}'
+  mode: queued
   variables:
     battery_label: Production
     exempt_label: Battery Exempt
     battery_limit: 20
     clear_limit: 40
-  mode: single
 - id: '1766853586763'
   alias: Notify when location permission removed
-  description: ''
+  description: Ask the phone whose location permission dropped from "Always" to restore
+    it.
   triggers:
   - trigger: state
     entity_id:
@@ -704,17 +621,18 @@
     - sensor.izzys_iphone_location_permission
     - sensor.todds_iphone_location_permission
     - sensor.sams_phone_location_permission
-    from:
-    - Authorized Always
+    from: Authorized Always
+    not_to:
+    - unavailable
+    - unknown
   conditions: []
   actions:
-  - action: notify.mobile_app_{{ device_name('sensor.todds_iphone_location_permission')
-      | slugify }}
-    metadata: {}
+  - action: notify.mobile_app_{{ device_name(trigger.entity_id) | slugify }}
     data:
       title: Home Assistant needs your location
       message: Please update the location permission to "Always"
-  mode: single
+  mode: parallel
+  max: 4
 - id: '1766864785043'
   alias: Leak Controller
   description: Closes the water main when any leak sensor stays wet for 5 minutes
@@ -749,36 +667,89 @@
   mode: single
 - id: '1766884336652'
   alias: Maintain Device Filters
-  description: ''
+  description: 'Daily at 6am and on any listed filter sensor recovering: files "Replace
+    filters in <filter>" once when a filter reaches its threshold; completes the open
+    item and logs the house calendar when the sensor jumps back up after a replacement.
+    Filing is poll-only, not a threshold trigger: the LG ThinQ sensors blip to 0 for
+    200 ms and filed one filter twice (2026-11-23).'
   triggers:
-  - type: value
-    device_id: dde6c43e565b9a83fd5657941af1994a
-    entity_id: 9c8df369e1b4562bfe3f06f22ddadc45
-    domain: sensor
-    trigger: device
-    below: 1
-  - type: value
-    device_id: dde6c43e565b9a83fd5657941af1994a
-    entity_id: b2d0c22ed2b8ca0b99ba695ac2871824
-    domain: sensor
-    trigger: device
-    below: 1
-  - type: value
-    device_id: d2922bee3c38271f5c6e7a4a653cfca3
-    entity_id: 365d98cf210216ec1bb830df9117cec7
-    domain: sensor
-    trigger: device
-    below: 1
-  conditions: []
+  - trigger: time
+    at: 06:00:00
+  - trigger: numeric_state
+    entity_id:
+    - sensor.kitchen_refrigerator_water_filter
+    - sensor.kitchen_refrigerator_fresh_air_filter
+    above: 50
+    for: 00:05:00
+  - trigger: numeric_state
+    entity_id: sensor.primary_bedroom_fan_filter_life
+    above: 2000
+    for: 00:05:00
   actions:
-  - action: todo.add_item
-    metadata: {}
+  - action: todo.get_items
     target:
       entity_id: todo.maintenance
     data:
-      item: Replace filters in {{ state_attr(trigger.entity_id, 'friendly_name') }}
-      due_date: '{{ (now() + timedelta(days=7)).strftime(''%Y-%m-%d'') }}'
-  mode: single
+      status: needs_action
+    response_variable: open_items
+  - variables:
+      open: '{{ open_items[''todo.maintenance''][''items''] | map(attribute=''summary'')
+        | list }}'
+  - repeat:
+      for_each: '{{ filters }}'
+      sequence:
+      - variables:
+          level: '{{ states(repeat.item.entity_id) | float(none) }}'
+          unit: '{{ state_attr(repeat.item.entity_id, ''unit_of_measurement'') }}'
+          item_text: Replace filters in {{ state_attr(repeat.item.entity_id, 'friendly_name')
+            }}
+      - choose:
+        - conditions:
+          - condition: template
+            value_template: '{{ level is not none and level <= repeat.item.replace_at
+              and item_text not in open }}'
+          sequence:
+          - action: todo.add_item
+            target:
+              entity_id: todo.maintenance
+            data:
+              item: '{{ item_text }}'
+              description: Filter at {{ level }}{{ unit }} ({{ repeat.item.entity_id
+                }})
+              due_date: '{{ now().date() + timedelta(days=14) }}'
+        - conditions:
+          - condition: template
+            value_template: '{{ level is not none and level >= repeat.item.replaced_above
+              and item_text in open }}'
+          sequence:
+          - action: todo.update_item
+            target:
+              entity_id: todo.maintenance
+            data:
+              item: '{{ item_text }}'
+              status: completed
+          - action: calendar.create_event
+            target:
+              entity_id: calendar.house_log
+            data:
+              summary: '{{ item_text | replace(''Replace filters in'', ''Replaced
+                filter:'') }}'
+              description: '{{ repeat.item.entity_id }} back to {{ level }}{{ unit
+                }}.'
+              start_date: '{{ now().date() }}'
+              end_date: '{{ now().date() + timedelta(days=1) }}'
+  mode: queued
+  variables:
+    filters:
+    - entity_id: sensor.kitchen_refrigerator_water_filter
+      replace_at: 10
+      replaced_above: 50
+    - entity_id: sensor.kitchen_refrigerator_fresh_air_filter
+      replace_at: 10
+      replaced_above: 50
+    - entity_id: sensor.primary_bedroom_fan_filter_life
+      replace_at: 100
+      replaced_above: 2000
 - id: '1766886148127'
   alias: HVAC Filter Controller
   description: ''
@@ -858,54 +829,195 @@
   mode: single
 - id: '1767230034673'
   alias: Hot Tub Controller
-  description: ''
+  description: 'Hot tub chemical and water maintenance. The age sensors count days
+    since the last scan. The daily check files todos: chemicals at 21 (test strip)
+    and 25 (replace, due +3); water at 90 days when the next 3 forecast highs are
+    above 50°F, which excludes winter on its own. Scanning the Chemicals Changed tag
+    resets the chemical clock; Water Changed resets both. Each scan clears its todos
+    and logs to the house calendar. Escalation at 28 days is packages/alerts/p3_hot_tub_chemicals_alert.yaml.
+    Checklists are the chem_steps and water_steps variables.'
   triggers:
-  - trigger: state
-    entity_id:
-    - timer.hot_tub_chemical_lifetime
-    to:
-    - idle
-    id: chemical
-  - trigger: state
-    entity_id:
-    - timer.hot_tub_water_lifetime
-    to:
-    - idle
-    id: water
-  conditions: []
+  - trigger: tag
+    tag_id: 0170786c-0d40-4528-8c3c-1038f5cc7e0f
+    id: chemicals-changed
+  - trigger: tag
+    tag_id: c6e13d02-f750-418c-a338-87007a66328c
+    id: water-changed
+  - trigger: time
+    at: 07:30:00
+    id: daily-check
   actions:
+  - action: todo.get_items
+    target:
+      entity_id: todo.maintenance
+    data:
+      status: needs_action
+    response_variable: open_items
+  - variables:
+      open: '{{ open_items[''todo.maintenance''][''items''] | map(attribute=''summary'')
+        | list }}'
   - choose:
     - conditions:
       - condition: trigger
-        id:
-        - chemical
+        id: chemicals-changed
       sequence:
-      - action: todo.add_item
-        metadata: {}
+      - action: input_datetime.set_datetime
         target:
-          entity_id: todo.maintenance
+          entity_id: input_datetime.hot_tub_last_chemical_change
         data:
-          item: Check Hot Tub Chemicals
-          due_date: '{{ (now() + timedelta(days=1)).strftime(''%Y-%m-%d'') }}'
+          date: '{{ now().date() }}'
+      - repeat:
+          for_each: '{{ [test_todo, chem_todo] | select(''in'', open) | list }}'
+          sequence:
+          - action: todo.remove_item
+            target:
+              entity_id: todo.maintenance
+            data:
+              item: '{{ repeat.item }}'
+      - action: calendar.create_event
+        target:
+          entity_id: calendar.house_log
+        data:
+          summary: Hot tub chemicals changed
+          description: SmartChlor cartridge replaced.
+          start_date: '{{ now().date() }}'
+          end_date: '{{ now().date() + timedelta(days=1) }}'
     - conditions:
       - condition: trigger
-        id:
-        - water
+        id: water-changed
       sequence:
-      - action: todo.add_item
-        metadata: {}
+      - action: input_datetime.set_datetime
         target:
-          entity_id: todo.maintenance
+          entity_id:
+          - input_datetime.hot_tub_last_chemical_change
+          - input_datetime.hot_tub_last_water_change
         data:
-          item: Change Hot Tub Water
-          due_date: '{{ (now() + timedelta(days=14)).strftime(''%Y-%m-%d'') }}'
-  mode: single
+          date: '{{ now().date() }}'
+      - repeat:
+          for_each: '{{ [test_todo, chem_todo, water_todo] | select(''in'', open)
+            | list }}'
+          sequence:
+          - action: todo.remove_item
+            target:
+              entity_id: todo.maintenance
+            data:
+              item: '{{ repeat.item }}'
+      - action: calendar.create_event
+        target:
+          entity_id: calendar.house_log
+        data:
+          summary: Hot tub water changed
+          description: Drained and refilled. New mineral cartridge and SmartChlor.
+          start_date: '{{ now().date() }}'
+          end_date: '{{ now().date() + timedelta(days=1) }}'
+    - conditions:
+      - condition: trigger
+        id: daily-check
+      sequence:
+      - if:
+        - '{{ chem_age == 21 and test_todo not in open }}'
+        then:
+        - action: todo.add_item
+          target:
+            entity_id: todo.maintenance
+          data:
+            item: '{{ test_todo }}'
+            description: '{{ chem_steps }}'
+            due_date: '{{ now().date() }}'
+      - if:
+        - '{{ chem_age >= 25 and chem_todo not in open }}'
+        then:
+        - action: todo.add_item
+          target:
+            entity_id: todo.maintenance
+          data:
+            item: '{{ chem_todo }}'
+            description: '{{ chem_steps }}'
+            due_date: '{{ now().date() + timedelta(days=3) }}'
+      - action: weather.get_forecasts
+        target:
+          entity_id: weather.k21d
+        data:
+          type: daily
+        response_variable: forecast
+        continue_on_error: true
+      - variables:
+          highs: "{{ forecast['weather.k21d']['forecast'][:3] | map(attribute='temperature')
+            | list\n   if forecast is defined else [] }}"
+          warm_window: '{{ highs | count == 3 and highs | min >= 50 }}'
+      - if:
+        - '{{ water_age >= 90 and warm_window and water_todo not in open }}'
+        then:
+        - action: todo.add_item
+          target:
+            entity_id: todo.maintenance
+          data:
+            item: '{{ water_todo }}'
+            description: '{{ water_steps }} Next 3 days forecast {{ highs | join(''/'')
+              }}°F.'
+            due_date: '{{ now().date() + timedelta(days=7) }}'
+  mode: queued
+  variables:
+    test_todo: Test hot tub water
+    chem_todo: Change hot tub chemicals
+    water_todo: Change hot tub water
+    chem_age: '{{ states(''sensor.hot_tub_chemical_age'') | int(-1) }}'
+    water_age: '{{ states(''sensor.hot_tub_water_age'') | int(-1) }}'
+    chem_steps: '1. Test with a Frogger strip
+
+      2. When chlorine needed, change Frogger grey cartridge. Setting 2
+
+      3. When minerals needed (every 4th change), change Frogger blue cartridge. Setting
+      5
+
+      4. Adjust pH up/down 2 oz at a time
+
+      5. Add 2 oz Renew
+
+      6. If needed, top up water from blue hose to bottom of low-side lights
+
+      7. Run clean cycle
+
+      8. Scan the "Chem" NFC
+
+      '
+    water_steps: '1. Remove all Frogger cartridges
+
+      2. Add 6 oz Ahh-Some, run on high 30 minutes with all jets open
+
+      3. Turn off power at breaker
+
+      4. Drain into storm drain with pump and long green utility hose. About 1 hour
+
+      5. Pull the filter and wash in the utility sink
+
+      6. Shop-vac the remaining water, empty into storm drain
+
+      7. Wipe down shell, cover, surfaces with 50/50 vinegar mixture and rags
+
+      8. Reinstall filter and new Frogger cartridges (2 grey, 5 blue)
+
+      9. Refill with water from blue hose. About 90 minutes
+
+      10. Turn on power. Turn on jets
+
+      11. Add 1 oz Spa56. 2/3 bottle of Metal Gone
+
+      12. Check pH, change 2 oz at a time every 30 minutes
+
+      13. Let it heat overnight and recheck pH
+
+      14. Scan the "Water" NFC
+
+      '
 - id: '1768960048388'
-  alias: Daily maintenance list
+  alias: Weekly maintenance list
   description: ''
   triggers:
   - trigger: time
-    at: 08:00:00
+    at: 09:00:00
+    weekday:
+    - sat
   conditions:
   - condition: numeric_state
     entity_id: todo.maintenance
@@ -928,30 +1040,33 @@
   mode: single
 - id: '1780174294556'
   alias: Primary Bedroom Controller
-  description: 'Bedtime sequence. 9pm: getting-ready script (lights dim, aquarium
-    on, fan off, suite shades closed 3x). Wind-down script when the Roku starts playing
-    a show. Lights-out script (fan at 60%, night mode) at 10:30pm, or early once the
-    Roku sits on the home screen/screensaver for 30s after wind-down. Fan off at 8am.'
+  description: 'Bedtime sequence. 9pm: getting-ready script (lights dim, Apple TV
+    on so it idles into the screensaver, fan off, suite shades closed 3x). Wind-down
+    script when the Apple TV starts playing a show. Lights-out script (fan at 60%,
+    night mode) at 10:30pm, or early when the Apple TV stays off for 30s after wind-down.
+    Fan off at 8am.'
   triggers:
   - trigger: time
     at: '21:00:00'
     id: getting-ready
-  - trigger: state
-    entity_id: media_player.primary_bedroom_roku
-    to: playing
+  - trigger: media_player.started_playing
+    alias: Apple TV starts playing
+    target:
+      entity_id: media_player.primary_bedroom_apple_tv
     id: wind-down
-    alias: Roku starts playing
   - trigger: time
     at: '22:30:00'
     id: lights-out-timer
-  - alias: Roku back on home screen or screensaver
-    trigger: template
-    value_template: "{{ states('media_player.primary_bedroom_roku') in ['idle', 'off']\n
-      \  or state_attr('media_player.primary_bedroom_roku', 'app_name')\n      in
-      ['Roku Dynamic Menu', 'Backdrops'] }}"
-    for:
-      seconds: 30
-    id: lights-out-roku
+  - trigger: media_player.turned_off
+    alias: Apple TV stays off for 30s
+    note: Only fires from an on state, so unavailable → off after a reload or restart
+      is ignored. The 30s hold rides out a dropped connection, which briefly reads
+      off before the integration reconnects.
+    target:
+      entity_id: media_player.primary_bedroom_apple_tv
+    options:
+      for: 00:00:30
+    id: lights-out-apple-tv
   - trigger: time
     at: 08:00:00
     id: fan-off
@@ -971,10 +1086,10 @@
       conditions:
       - condition: trigger
         id: wind-down
-      - alias: Not the menu, screensaver, or aquarium
+      - alias: A show in an app, not the home screen or screensaver
         condition: template
-        value_template: "{{ state_attr('media_player.primary_bedroom_roku', 'app_name')\n
-          \  not in ['Roku Dynamic Menu', 'Backdrops', 'Aquatic Life'] }}"
+        value_template: "{{ state_attr('media_player.primary_bedroom_apple_tv', 'app_id')\n
+          \  not in [none, ''] }}"
       - alias: Bedtime lights still on (only wind down once)
         condition: state
         entity_id: light.primary_bedroom_main_light_switch
@@ -993,7 +1108,7 @@
         - condition: and
           conditions:
           - condition: trigger
-            id: lights-out-roku
+            id: lights-out-apple-tv
           - alias: Wind-down already ran
             condition: state
             entity_id: light.primary_bedroom_main_light_switch
@@ -1062,124 +1177,107 @@
           name: System
           message: rebooted garage double door — stuck obstruction sensor
           entity_id: input_boolean.log_event
-- id: '1780258698083'
-  alias: Reconnect Apple TV
-  description: Force state refresh on reconnect; reload integration each morning
-  triggers:
-  - trigger: state
-    alias: Apple TV reconnected
-    id: reconnect
-    entity_id: media_player.home_theater
-    from: unknown
-    to: idle
-  - trigger: time
-    alias: Morning reload
-    id: morning
-    at: 08:00:00
-  actions:
-  - choose:
-    - conditions:
-      - condition: trigger
-        id: reconnect
-      sequence:
-      - action: homeassistant.reload_config_entry
-        data:
-          entry_id: 01K02HJ0VPR6SX0A3ZWK66Q35F
-      - action: homeassistant.update_entity
-        target:
-          entity_id: media_player.home_theater
-        data: {}
-      - action: logbook.log
-        data:
-          name: System
-          message: forced apple tv state refresh after reconnect
-          entity_id: input_boolean.log_event
-    - conditions:
-      - condition: trigger
-        id: morning
-      sequence:
-      - action: homeassistant.reload_config_entry
-        data:
-          entry_id: 01K02HJ0VPR6SX0A3ZWK66Q35F
-  mode: single
 - id: '1780260597562'
   alias: Switch HVAC Heat and Cool
-  description: 'At 8am: switches all thermostats between heat and cool based on indoor
-    average temp and today''s forecast high. Only acts when all three are already
-    in the same mode.
-
-    '
+  description: 'Switches all three thermostats between heat and cool on the house''s
+    average indoor temperature: to cool when it stays above 72.5°F for 30 min (never
+    at or below 55°F outdoors, to protect the compressor), to heat when it stays below
+    67.5°F for 30 min. All three off is deliberate (windows open), so the house is
+    left alone. At 7am, pulls an off or mismatched thermostat back into the house''s
+    mode and re-checks both thresholds. Every switch goes through Set HVAC Mode. The
+    ecobee setpoints must stay between the two thresholds or the modes can chase each
+    other.'
   triggers:
+  - trigger: numeric_state
+    entity_id: sensor.average_current_temperature
+    above: 72.5
+    for: 00:30:00
+    id: too_warm
+  - trigger: numeric_state
+    entity_id: sensor.average_current_temperature
+    below: 67.5
+    for: 00:30:00
+    id: too_cool
+  - trigger: numeric_state
+    entity_id: weather.k21d
+    attribute: temperature
+    above: 55
+    id: outdoor_warm
   - trigger: time
-    at: 08:00:00
-    id: check_heat
+    at: 07:00:00
+    id: daily
   conditions: []
   actions:
-  - action: weather.get_forecasts
-    target:
-      entity_id: weather.forecast_home
-    data:
-      type: daily
-    response_variable: forecast
+  - variables:
+      thermostats:
+      - climate.basement_thermostat
+      - climate.main_floor_thermostat
+      - climate.upstairs_thermostat
+      heat_n: '{{ thermostats | select(''is_state'', ''heat'') | list | count }}'
+      cool_n: '{{ thermostats | select(''is_state'', ''cool'') | list | count }}'
+      house_mode: "{{ 'off' if heat_n + cool_n == 0\n   else 'cool' if cool_n > heat_n\n
+        \  else 'heat' }}"
+  - alias: All three off is deliberate, so leave the house alone
+    condition: template
+    value_template: '{{ house_mode != ''off'' }}'
   - choose:
-    - conditions:
-      - alias: Indoor avg below 67°F
-        condition: numeric_state
+    - alias: Too warm in heat, switch to cool (outdoor above 55°F only)
+      conditions:
+      - condition: trigger
+        id:
+        - too_warm
+        - outdoor_warm
+        - daily
+      - condition: template
+        value_template: '{{ house_mode == ''heat'' }}'
+      - condition: numeric_state
         entity_id: sensor.average_current_temperature
-        below: 67
-      - alias: Forecast high below 65°F
-        condition: template
-        value_template: '{{ forecast[''weather.forecast_home''][''forecast''][0][''temperature'']
-          | float(999) < 65 }}
-
-          '
+        above: 72.5
+      - condition: numeric_state
+        entity_id: weather.k21d
+        attribute: temperature
+        above: 55
       sequence:
-      - action: climate.set_hvac_mode
-        target:
-          entity_id:
-          - climate.basement_thermostat
-          - climate.main_floor_thermostat
-          - climate.upstairs_thermostat
+      - action: script.set_hvac_mode
         data:
-          hvac_mode: heat
-      - action: logbook.log
-        data:
-          name: System
-          message: 'switched all thermostats to heat — indoor avg {{ states(''sensor.average_indoor_temperature'')
-            }}°F, forecast high {{ forecast[''weather.forecast_home''][''forecast''][0][''temperature'']
+          target_mode: cool
+          reason: indoor avg above 72.5°F, outdoor {{ state_attr('weather.k21d', 'temperature')
             }}°F
-
-            '
-          entity_id: input_boolean.log_event
-    - conditions:
-      - alias: Indoor avg above 72°F
-        condition: numeric_state
+    - alias: Too cool in cool, switch to heat
+      conditions:
+      - condition: trigger
+        id:
+        - too_cool
+        - daily
+      - condition: template
+        value_template: '{{ house_mode == ''cool'' }}'
+      - condition: numeric_state
         entity_id: sensor.average_current_temperature
-        above: 72
-      - alias: Forecast high above 70°F
-        condition: template
-        value_template: '{{ forecast[''weather.forecast_home''][''forecast''][0][''temperature'']
-          | float(0) > 70 }}
-
-          '
+        below: 67.5
       sequence:
-      - action: climate.set_hvac_mode
-        target:
-          entity_id:
-          - climate.basement_thermostat
-          - climate.main_floor_thermostat
-          - climate.upstairs_thermostat
+      - action: script.set_hvac_mode
         data:
-          hvac_mode: cool
-      - action: logbook.log
+          target_mode: heat
+          reason: indoor avg below 67.5°F
+    - alias: 7am, pull stragglers into the house's mode (cool only above 55°F outdoor)
+      conditions:
+      - condition: trigger
+        id: daily
+      - condition: or
+        conditions:
+        - condition: template
+          value_template: '{{ house_mode == ''heat'' }}'
+        - condition: numeric_state
+          entity_id: weather.k21d
+          attribute: temperature
+          above: 55
+      sequence:
+      - action: script.set_hvac_mode
         data:
-          name: System
-          message: 'switched all thermostats to cool — indoor avg {{ states(''sensor.average_indoor_temperature'')
-            }}°F, forecast high {{ forecast[''weather.forecast_home''][''forecast''][0][''temperature'']
-            }}°F
-
-            '
-          entity_id: input_boolean.log_event
+          target_mode: '{{ house_mode }}'
+          reason: 7am check
+  mode: queued
+  max: 3
 - id: '1780708097389'
   alias: Dimmer Brightness Controller
   description: "Sets custom brightness based on night_time. \n"
@@ -1240,13 +1338,21 @@
   mode: single
 - id: '1780761665177'
   alias: Shade Controller
-  description: Event-driven shade control based on sun position and direction.
+  description: 'Event-driven shade control based on sun position and direction. Rooms
+    with their own controller (primary suite, back office, theater lounge shade) are
+    not handled here. The direct-sun sensors are gated on night_time and flip in the
+    same instant at dawn, so Morning Common waits 10s and the sun branches skip until
+    night has been over 10s: one command per direction at dawn. Darken splits by transport:
+    Bond/Somfy shades get the 3x blast; z-wave shades get one set_cover_position plus
+    a position-verified retry (blind repeats desync S2).'
   triggers:
   - trigger: state
-    alias: Morning Common
+    alias: Morning Common (night over 10s)
     entity_id: binary_sensor.night_time
     to: 'off'
     id: morning_common
+    for:
+      seconds: 10
   - trigger: state
     alias: Morning Bedroom
     entity_id: schedule.bedroom_open_hours
@@ -1282,16 +1388,6 @@
     entity_id: binary_sensor.south_direct_sun
     to: 'off'
     id: south_out
-  - trigger: state
-    alias: West Sun In
-    entity_id: binary_sensor.west_direct_sun
-    to: 'on'
-    id: west_in
-  - trigger: state
-    alias: West Sun Out
-    entity_id: binary_sensor.west_direct_sun
-    to: 'off'
-    id: west_out
   - alias: Darken
     trigger: state
     entity_id:
@@ -1341,9 +1437,6 @@
         - action: script.south_shades
           data:
             action: open
-        - action: script.west_shades
-          data:
-            action: open
     - conditions:
       - condition: trigger
         id: morning_bedroom
@@ -1384,6 +1477,11 @@
     - conditions:
       - condition: trigger
         id: north_in
+      - condition: state
+        entity_id: binary_sensor.night_time
+        state: 'off'
+        for:
+          seconds: 10
       sequence:
       - action: script.north_shades
         data:
@@ -1394,6 +1492,8 @@
       - condition: state
         entity_id: binary_sensor.night_time
         state: 'off'
+        for:
+          seconds: 10
       sequence:
       - action: script.north_shades
         data:
@@ -1401,6 +1501,11 @@
     - conditions:
       - condition: trigger
         id: east_in
+      - condition: state
+        entity_id: binary_sensor.night_time
+        state: 'off'
+        for:
+          seconds: 10
       sequence:
       - action: script.east_shades
         data:
@@ -1411,6 +1516,8 @@
       - condition: state
         entity_id: binary_sensor.night_time
         state: 'off'
+        for:
+          seconds: 10
       sequence:
       - action: script.east_shades
         data:
@@ -1418,6 +1525,11 @@
     - conditions:
       - condition: trigger
         id: south_in
+      - condition: state
+        entity_id: binary_sensor.night_time
+        state: 'off'
+        for:
+          seconds: 10
       sequence:
       - action: script.south_shades
         data:
@@ -1428,74 +1540,99 @@
       - condition: state
         entity_id: binary_sensor.night_time
         state: 'off'
+        for:
+          seconds: 10
       sequence:
       - action: script.south_shades
         data:
           action: open
     - conditions:
       - condition: trigger
-        id: west_in
-      sequence:
-      - action: script.west_shades
-        data:
-          action: partial
-    - conditions:
-      - condition: trigger
-        id: west_out
-      - condition: state
-        entity_id: binary_sensor.night_time
-        state: 'off'
-      sequence:
-      - action: script.west_shades
-        data:
-          action: open
-    - conditions:
-      - condition: trigger
         id: darken
       sequence:
-      - repeat:
-          count: 3
+      - parallel:
+        - alias: Bond/Somfy shades (one-way, 3x repeat required)
+          repeat:
+            count: 3
+            sequence:
+            - action: cover.close_cover
+              continue_on_error: true
+              target:
+                entity_id:
+                - cover.front_office_shade
+                - cover.dining_room_shade
+                - cover.bedroom_shades
+            - delay:
+                seconds: 30
+        - alias: Z-wave shades (real state, one command + verified retry)
           sequence:
-          - action: cover.close_cover
+          - variables:
+              stateful_shades:
+              - cover.living_room_left_shade
+              - cover.living_room_center_shade
+              - cover.living_room_right_shade
+              - cover.kitchen_north_shade_outbound_bottom
+              - cover.kitchen_east_shade_outbound_bottom
+          - action: cover.set_cover_position
             continue_on_error: true
             target:
-              entity_id: cover.window_shades
-          - delay:
-              seconds: 30
+              entity_id: '{{ stateful_shades }}'
+            data:
+              position: 0
+          - alias: Let shades finish traveling
+            delay:
+              seconds: 90
+          - alias: Position-verified retry
+            repeat:
+              for_each: "{% set ns = namespace(out=[]) %} {% for e in stateful_shades
+                %}\n  {% if state_attr(e, 'current_position') | int(-1) > 5 %}\n    {%
+                set ns.out = ns.out + [e] %}\n  {% endif %}\n{% endfor %} {{ ns.out
+                }}"
+              sequence:
+              - action: cover.set_cover_position
+                continue_on_error: true
+                target:
+                  entity_id: '{{ repeat.item }}'
+                data:
+                  position: 0
+              - delay:
+                  seconds: 5
   mode: queued
   max: 4
 - id: '1783784448729'
   alias: Kitchen Light Controller
-  description: Scene-based kitchen lighting. On with motion (6am to active hours end)
-    or at active hours start. Idle after 60 min without motion. Off when active hours
-    ends. Manual off suspends turn-on AND idle until active hours ends; manual on
-    re-engages. Entire automation requires household in town; the switches' own 24h
-    auto-off failsafe covers lights left on when leaving.
+  description: 'Scene-based kitchen lighting driven by Household Awake. On when the
+    household wakes and with motion while awake. Idle after 60 min without motion.
+    Off when the household sleeps. Manual off suspends turn-on AND idle until the
+    household sleeps; manual on re-engages. Entire automation requires household in
+    town; the switches'' own 24h auto-off failsafe covers lights left on when leaving.
+
+    '
   triggers:
   - trigger: state
-    entity_id: binary_sensor.common_motion
+    entity_id: binary_sensor.commons_motion
     to: 'on'
     id: motion-on
   - trigger: state
-    entity_id: schedule.active_hours
+    entity_id: binary_sensor.household_awake
     to: 'on'
-    id: active-on
+    id: awake-on
   - trigger: state
-    entity_id: binary_sensor.common_motion
+    entity_id: binary_sensor.commons_motion
     to: 'off'
     for:
       minutes: 60
     id: motion-idle
   - trigger: state
-    entity_id: schedule.active_hours
+    entity_id: binary_sensor.household_awake
     to: 'on'
     for:
       minutes: 60
-    id: active-idle-check
+    id: awake-idle-check
   - trigger: state
-    entity_id: schedule.active_hours
+    entity_id: binary_sensor.household_awake
     to: 'off'
-    id: active-off
+    id: awake-off
   - trigger: state
     entity_id:
     - switch.kitchen_kitchen_upper_cabinet_lights
@@ -1518,22 +1655,16 @@
     state: 'on'
   actions:
   - choose:
-    - alias: 'ON: motion in allowed window'
+    - alias: 'ON: motion while awake'
       conditions:
       - condition: trigger
-        id:
-        - motion-on
+        id: motion-on
       - condition: state
         entity_id: input_boolean.kitchen_lights_manual_override
         state: 'off'
-      - condition: or
-        conditions:
-        - condition: state
-          entity_id: schedule.active_hours
-          state: 'on'
-        - condition: time
-          after: 06:00:00
-          before: 08:00:00
+      - condition: state
+        entity_id: binary_sensor.household_awake
+        state: 'on'
       - alias: 'Gate: skip if everything is already on'
         condition: or
         conditions:
@@ -1550,11 +1681,10 @@
       - action: scene.turn_on
         target:
           entity_id: scene.kitchen_lights_on
-    - alias: 'ON: active hours start'
+    - alias: 'ON: household wakes'
       conditions:
       - condition: trigger
-        id:
-        - active-on
+        id: awake-on
       - condition: state
         entity_id: input_boolean.kitchen_lights_manual_override
         state: 'off'
@@ -1562,13 +1692,12 @@
       - action: scene.turn_on
         target:
           entity_id: scene.kitchen_lights_on
-    - alias: 'IDLE: no motion for 60 min during active hours'
+    - alias: 'IDLE: no motion for 60 min while awake'
       conditions:
       - condition: trigger
-        id:
-        - motion-idle
+        id: motion-idle
       - condition: state
-        entity_id: schedule.active_hours
+        entity_id: binary_sensor.household_awake
         state: 'on'
       - condition: state
         entity_id: input_boolean.kitchen_lights_manual_override
@@ -1577,13 +1706,12 @@
       - action: scene.turn_on
         target:
           entity_id: scene.kitchen_lights_idle
-    - alias: 'IDLE: active hours started 60 min ago, still nobody'
+    - alias: 'IDLE: awake 60 min, still nobody'
       conditions:
       - condition: trigger
-        id:
-        - active-idle-check
+        id: awake-idle-check
       - condition: state
-        entity_id: binary_sensor.common_motion
+        entity_id: binary_sensor.commons_motion
         state: 'off'
         for:
           minutes: 60
@@ -1594,11 +1722,10 @@
       - action: scene.turn_on
         target:
           entity_id: scene.kitchen_lights_idle
-    - alias: 'OFF: active hours end'
+    - alias: 'OFF: household sleeps'
       conditions:
       - condition: trigger
-        id:
-        - active-off
+        id: awake-off
       sequence:
       - action: scene.turn_on
         target:
@@ -1606,24 +1733,18 @@
       - action: input_boolean.turn_off
         target:
           entity_id: input_boolean.kitchen_lights_manual_override
-    - alias: 'MANUAL OFF: suspend turn-on for the rest of the day'
+    - alias: 'MANUAL OFF: suspend turn-on until the household sleeps'
       conditions:
       - condition: trigger
-        id:
-        - manual-off
+        id: manual-off
       - condition: template
         value_template: '{{ trigger.to_state.context.parent_id is none }}'
       - condition: state
         entity_id: input_boolean.kitchen_lights_manual_override
         state: 'off'
-      - condition: or
-        conditions:
-        - condition: state
-          entity_id: schedule.active_hours
-          state: 'on'
-        - condition: time
-          after: 06:00:00
-          before: 08:00:00
+      - condition: state
+        entity_id: binary_sensor.household_awake
+        state: 'on'
       sequence:
       - action: input_boolean.turn_on
         target:
@@ -1631,8 +1752,7 @@
     - alias: 'MANUAL ON: re-engage the automation'
       conditions:
       - condition: trigger
-        id:
-        - manual-on
+        id: manual-on
       - condition: template
         value_template: '{{ trigger.to_state.context.parent_id is none }}'
       - condition: state
@@ -1945,3 +2065,797 @@
         continue_on_error: true
   mode: queued
   max: 5
+- id: '1788565047403'
+  alias: Maintain Printer Consumables
+  description: Add a maintenance task when a printer consumable runs low
+  triggers:
+  - trigger: numeric_state
+    entity_id:
+    - sensor.mfc_l3720cdw_black_toner_remaining
+    - sensor.mfc_l3720cdw_cyan_toner_remaining
+    - sensor.mfc_l3720cdw_magenta_toner_remaining
+    - sensor.mfc_l3720cdw_yellow_toner_remaining
+    below: 15
+    id: toner
+  - trigger: numeric_state
+    entity_id:
+    - sensor.mfc_l3720cdw_black_drum_remaining_lifetime
+    - sensor.mfc_l3720cdw_cyan_drum_remaining_lifetime
+    - sensor.mfc_l3720cdw_magenta_drum_remaining_lifetime
+    - sensor.mfc_l3720cdw_yellow_drum_remaining_lifetime
+    - sensor.mfc_l3720cdw_belt_unit_remaining_lifetime
+    - sensor.mfc_l3720cdw_fuser_remaining_lifetime
+    below: 10
+    id: part
+  conditions: []
+  actions:
+  - variables:
+      part: "{{ state_attr(trigger.entity_id, 'friendly_name')\n   | replace('MFC-L3720CDW
+        ', '')\n   | replace(' remaining', '')\n   | replace(' lifetime', '') }}"
+  - action: todo.add_item
+    target:
+      entity_id: todo.maintenance
+    data:
+      item: '{% if trigger.id == ''toner'' %}Replace printer {{ part | lower }} (TN-229)
+        {% else %}Replace printer {{ part | lower }}{% endif %}'
+      due_date: '{{ (now() + timedelta(days=14)).strftime(''%Y-%m-%d'') }}'
+  mode: queued
+- id: '1790460705761'
+  alias: Household Away HVAC
+  description: When everyone is out of town, hold all three thermostats on the ecobee
+    Away comfort setting. Re-applies it if a schedule transition or hold expiry drops
+    a thermostat back to Home or Sleep. Clears the holds when someone is back in town.
+  triggers:
+  - trigger: state
+    entity_id: binary_sensor.household_in_town
+    to: 'off'
+    for: 00:15:00
+    id: left_town
+  - trigger: state
+    entity_id:
+    - select.basement_thermostat_current_mode
+    - select.main_floor_thermostat_current_mode
+    - select.upstairs_thermostat_current_mode
+    from: away
+    id: dropped_away
+  - trigger: state
+    entity_id: binary_sensor.household_in_town
+    to: 'on'
+    id: back_in_town
+  conditions: []
+  actions:
+  - choose:
+    - alias: Out of town, make sure everything is on Away
+      conditions:
+      - condition: trigger
+        id:
+        - left_town
+        - dropped_away
+      - condition: state
+        entity_id: binary_sensor.household_in_town
+        state: 'off'
+      sequence:
+      - action: select.select_option
+        target:
+          entity_id:
+          - select.basement_thermostat_current_mode
+          - select.main_floor_thermostat_current_mode
+          - select.upstairs_thermostat_current_mode
+        data:
+          option: away
+      - if:
+        - condition: trigger
+          id: left_town
+        then:
+        - action: logbook.log
+          data:
+            name: System
+            entity_id: input_boolean.log_event
+            message: set all thermostats to away — household out of town
+    - alias: Back in town, resume the normal schedule
+      conditions:
+      - condition: trigger
+        id: back_in_town
+      sequence:
+      - action: button.press
+        target:
+          entity_id:
+          - button.basement_thermostat_clear_hold
+          - button.main_floor_thermostat_clear_hold
+          - button.upstairs_thermostat_clear_hold
+      - action: logbook.log
+        data:
+          name: System
+          entity_id: input_boolean.log_event
+          message: cleared thermostat away holds — household back in town
+  mode: queued
+- id: '1790546981447'
+  alias: Primary Bedroom Shade Controller
+  description: Primary suite shades, extracted from the central Shade Controller.
+    Open (or partial if north sun) when bedroom open hours start; partial on north
+    sun in and open on north sun out during open hours; close at nightfall. Turn off
+    to leave the suite alone (sick day, sleeping in); the 9pm bedtime close in Getting
+    Ready still runs. Re-enable by hand.
+  triggers:
+  - trigger: state
+    alias: Bedroom open hours start
+    entity_id: schedule.bedroom_open_hours
+    from: 'off'
+    to: 'on'
+    id: morning
+  - trigger: state
+    alias: North sun in
+    entity_id: binary_sensor.north_direct_sun
+    from: 'off'
+    to: 'on'
+    id: sun-in
+  - trigger: state
+    alias: North sun out
+    entity_id: binary_sensor.north_direct_sun
+    from: 'on'
+    to: 'off'
+    id: sun-out
+  - trigger: state
+    alias: Nightfall
+    entity_id: binary_sensor.night_time
+    from: 'off'
+    to: 'on'
+    id: darken
+  conditions:
+  - condition: state
+    entity_id: binary_sensor.household_in_town
+    state: 'on'
+  actions:
+  - choose:
+    - alias: Open hours start (not if it's already night)
+      conditions:
+      - condition: trigger
+        id: morning
+      - condition: state
+        entity_id: binary_sensor.night_time
+        state: 'off'
+      sequence:
+      - if:
+        - condition: state
+          entity_id: binary_sensor.north_direct_sun
+          state: 'on'
+        then:
+        - action: script.turn_on
+          target:
+            entity_id: script.primary_bedroom_shades
+          data:
+            variables:
+              action: partial
+        else:
+        - action: script.turn_on
+          target:
+            entity_id: script.primary_bedroom_shades
+          data:
+            variables:
+              action: open
+    - alias: North sun in during open hours
+      conditions:
+      - condition: trigger
+        id: sun-in
+      - condition: state
+        entity_id: schedule.bedroom_open_hours
+        state: 'on'
+      sequence:
+      - action: script.turn_on
+        target:
+          entity_id: script.primary_bedroom_shades
+        data:
+          variables:
+            action: partial
+    - alias: North sun out during open hours
+      conditions:
+      - condition: trigger
+        id: sun-out
+      - condition: state
+        entity_id: schedule.bedroom_open_hours
+        state: 'on'
+      - condition: state
+        entity_id: binary_sensor.night_time
+        state: 'off'
+      sequence:
+      - action: script.turn_on
+        target:
+          entity_id: script.primary_bedroom_shades
+        data:
+          variables:
+            action: open
+    - alias: Nightfall
+      conditions:
+      - condition: trigger
+        id: darken
+      sequence:
+      - action: script.turn_on
+        target:
+          entity_id: script.primary_bedroom_shades
+        data:
+          variables:
+            action: close
+  mode: queued
+  max: 4
+- id: '1790685050990'
+  alias: Back Office Shade Controller
+  description: 'Back office shades, extracted from the central Shade Controller. Morning
+    (night over 10s, before noon): each shade opens, or goes partial if its side has
+    direct sun. North/west sun in: that shade partial. Sun out (not night): that shade
+    opens. Nightfall: both close. Each trigger moves only the shade whose sun changed.
+    The direct-sun sensors are gated on night_time and flip in the same instant at
+    dawn, so morning waits 10s and the sun branches skip until night has been over
+    10s: one command per shade at dawn. Turn off to leave the back office alone; re-enable
+    by hand.'
+  triggers:
+  - trigger: state
+    alias: Morning (night over 10s)
+    entity_id: binary_sensor.night_time
+    from: 'on'
+    to: 'off'
+    for:
+      seconds: 10
+    id: morning
+  - trigger: state
+    alias: North sun in
+    entity_id: binary_sensor.north_direct_sun
+    from: 'off'
+    to: 'on'
+    id: north-in
+  - trigger: state
+    alias: North sun out
+    entity_id: binary_sensor.north_direct_sun
+    from: 'on'
+    to: 'off'
+    id: north-out
+  - trigger: state
+    alias: West sun in
+    entity_id: binary_sensor.west_direct_sun
+    from: 'off'
+    to: 'on'
+    id: west-in
+  - trigger: state
+    alias: West sun out
+    entity_id: binary_sensor.west_direct_sun
+    from: 'on'
+    to: 'off'
+    id: west-out
+  - trigger: state
+    alias: Nightfall
+    entity_id: binary_sensor.night_time
+    from: 'off'
+    to: 'on'
+    id: darken
+  conditions:
+  - condition: state
+    entity_id: binary_sensor.household_in_town
+    state: 'on'
+  actions:
+  - choose:
+    - alias: Morning (before noon)
+      conditions:
+      - condition: trigger
+        id: morning
+      - condition: time
+        before: '12:00:00'
+      sequence:
+      - if:
+        - condition: state
+          entity_id: binary_sensor.north_direct_sun
+          state: 'on'
+        then:
+        - action: script.turn_on
+          target:
+            entity_id: script.back_office_shades
+          data:
+            variables:
+              action: partial
+              shades:
+              - north
+        else:
+        - action: script.turn_on
+          target:
+            entity_id: script.back_office_shades
+          data:
+            variables:
+              action: open
+              shades:
+              - north
+      - if:
+        - condition: state
+          entity_id: binary_sensor.west_direct_sun
+          state: 'on'
+        then:
+        - action: script.turn_on
+          target:
+            entity_id: script.back_office_shades
+          data:
+            variables:
+              action: partial
+              shades:
+              - west
+        else:
+        - action: script.turn_on
+          target:
+            entity_id: script.back_office_shades
+          data:
+            variables:
+              action: open
+              shades:
+              - west
+    - alias: North sun in (night over 10s)
+      conditions:
+      - condition: trigger
+        id: north-in
+      - condition: state
+        entity_id: binary_sensor.night_time
+        state: 'off'
+        for:
+          seconds: 10
+      sequence:
+      - action: script.turn_on
+        target:
+          entity_id: script.back_office_shades
+        data:
+          variables:
+            action: partial
+            shades:
+            - north
+    - alias: North sun out (night over 10s)
+      conditions:
+      - condition: trigger
+        id: north-out
+      - condition: state
+        entity_id: binary_sensor.night_time
+        state: 'off'
+        for:
+          seconds: 10
+      sequence:
+      - action: script.turn_on
+        target:
+          entity_id: script.back_office_shades
+        data:
+          variables:
+            action: open
+            shades:
+            - north
+    - alias: West sun in (night over 10s)
+      conditions:
+      - condition: trigger
+        id: west-in
+      - condition: state
+        entity_id: binary_sensor.night_time
+        state: 'off'
+        for:
+          seconds: 10
+      sequence:
+      - action: script.turn_on
+        target:
+          entity_id: script.back_office_shades
+        data:
+          variables:
+            action: partial
+            shades:
+            - west
+    - alias: West sun out (night over 10s)
+      conditions:
+      - condition: trigger
+        id: west-out
+      - condition: state
+        entity_id: binary_sensor.night_time
+        state: 'off'
+        for:
+          seconds: 10
+      sequence:
+      - action: script.turn_on
+        target:
+          entity_id: script.back_office_shades
+        data:
+          variables:
+            action: open
+            shades:
+            - west
+    - alias: Nightfall
+      conditions:
+      - condition: trigger
+        id: darken
+      sequence:
+      - action: script.turn_on
+        target:
+          entity_id: script.back_office_shades
+        data:
+          variables:
+            action: close
+            shades:
+            - north
+            - west
+  mode: queued
+  max: 4
+- id: '1793580451451'
+  alias: Theater Shade Controller
+  description: 'Lounge shade, extracted from the central Shade Controller. Down when
+    a show starts on the theater Apple TV. Otherwise it follows the schedule: open
+    (partial in north sun) when night ends, before noon; partial on north sun in and
+    open on north sun out; closed at nightfall. Morning and sun moves wait while the
+    Apple TV is playing or paused, and 5 min after playback stops the shade returns
+    to the schedule position. Turn off to leave the shade alone. Re-enable by hand.'
+  triggers:
+  - trigger: state
+    alias: Night over for 10s
+    entity_id: binary_sensor.night_time
+    from: 'on'
+    to: 'off'
+    for:
+      seconds: 10
+    id: morning
+  - trigger: state
+    alias: North sun in
+    entity_id: binary_sensor.north_direct_sun
+    from: 'off'
+    to: 'on'
+    id: sun-in
+  - trigger: state
+    alias: North sun out
+    entity_id: binary_sensor.north_direct_sun
+    from: 'on'
+    to: 'off'
+    id: sun-out
+  - trigger: state
+    alias: Nightfall
+    entity_id: binary_sensor.night_time
+    from: 'off'
+    to: 'on'
+    id: darken
+  - trigger: media_player.started_playing
+    alias: A show starts
+    target:
+      entity_id: media_player.home_theater
+    id: show-started
+  - trigger: media_player.stopped_playing
+    alias: Not playing for 5 min
+    target:
+      entity_id: media_player.home_theater
+    options:
+      for: 00:05:00
+    id: done
+  conditions:
+  - condition: state
+    entity_id: binary_sensor.household_in_town
+    state: 'on'
+  actions:
+  - variables:
+      schedule_action: "{{ 'close' if is_state('binary_sensor.night_time', 'on')\n
+        \  else 'partial' if is_state('binary_sensor.north_direct_sun', 'on')\n   else
+        'open' }}"
+  - choose:
+    - alias: Show started
+      conditions:
+      - condition: trigger
+        id: show-started
+      - alias: A show in an app, not the home screen or screensaver
+        condition: template
+        value_template: "{{ state_attr('media_player.home_theater', 'app_id')\n   not
+          in [none, ''] }}"
+      sequence:
+      - action: script.turn_on
+        target:
+          entity_id: script.theater_shade
+        data:
+          variables:
+            action: close
+    - alias: Nightfall
+      conditions:
+      - condition: trigger
+        id: darken
+      sequence:
+      - action: script.turn_on
+        target:
+          entity_id: script.theater_shade
+        data:
+          variables:
+            action: close
+    - alias: Morning, sun change, or done watching, back to the schedule position
+      conditions:
+      - condition: or
+        conditions:
+        - condition: trigger
+          id: done
+        - condition: and
+          conditions:
+          - condition: trigger
+            id: morning
+          - condition: time
+            before: '12:00:00'
+        - condition: and
+          conditions:
+          - condition: trigger
+            id:
+            - sun-in
+            - sun-out
+          - condition: state
+            entity_id: binary_sensor.night_time
+            state: 'off'
+            for:
+              seconds: 10
+      - alias: Not while something is playing or paused
+        condition: not
+        conditions:
+        - condition: state
+          entity_id: media_player.home_theater
+          state:
+          - playing
+          - paused
+      sequence:
+      - action: script.turn_on
+        target:
+          entity_id: script.theater_shade
+        data:
+          variables:
+            action: '{{ schedule_action }}'
+  mode: queued
+  max: 4
+- id: '1795818992506'
+  alias: Water Softener Controller
+  description: Salt refill reminder. The age sensor counts days since the last refill
+    scan. Daily check files the todo at 75 days (due at 90); scanning the Softener
+    Salt Refilled tag resets the clock, clears the todo, and logs the house calendar.
+    Scan means filled to the top. 90 days is a first guess, tune from the log.
+  triggers:
+  - trigger: tag
+    tag_id: 2a69ccb8-1c91-48aa-a5ed-11db91246ff5
+    id: refilled
+  - trigger: time
+    at: 07:30:00
+    id: daily-check
+  actions:
+  - action: todo.get_items
+    target:
+      entity_id: todo.maintenance
+    data:
+      status: needs_action
+    response_variable: open_items
+  - variables:
+      open: '{{ open_items[''todo.maintenance''][''items''] | map(attribute=''summary'')
+        | list }}'
+  - choose:
+    - conditions:
+      - condition: trigger
+        id: refilled
+      sequence:
+      - action: input_datetime.set_datetime
+        target:
+          entity_id: input_datetime.softener_last_salt_refill
+        data:
+          date: '{{ now().date() }}'
+      - if:
+        - condition: template
+          value_template: '{{ salt_todo in open }}'
+        then:
+        - action: todo.remove_item
+          target:
+            entity_id: todo.maintenance
+          data:
+            item: '{{ salt_todo }}'
+      - action: calendar.create_event
+        target:
+          entity_id: calendar.house_log
+        data:
+          summary: Water softener salt refilled
+          description: Filled to the top. Previous fill lasted {{ salt_age }} days.
+          start_date: '{{ now().date() }}'
+          end_date: '{{ now().date() + timedelta(days=1) }}'
+    - conditions:
+      - condition: trigger
+        id: daily-check
+      - condition: template
+        value_template: '{{ salt_age >= 75 and salt_todo not in open }}'
+      sequence:
+      - action: todo.add_item
+        target:
+          entity_id: todo.maintenance
+        data:
+          item: '{{ salt_todo }}'
+          description: '{{ salt_steps }}'
+          due_date: '{{ now().date() + timedelta(days=15) }}'
+  mode: queued
+  variables:
+    salt_todo: Refill water softener salt
+    salt_age: '{{ states(''sensor.softener_salt_age'') | int(-1) }}'
+    salt_steps: '1. Break up any salt bridge with a broom handle
+
+      2. Fill to the top with pellets (hopper holds 4 × 45 lb bags from empty)
+
+      3. Scan the "Salt" NFC
+
+      '
+- id: '1795995893312'
+  alias: Heat Mat Controller
+  description: 'Heat mats on while it''s snowing and for two hours after it stops.
+    A mat switched on by hand turns off after three hours unless it''s snowing.
+
+    '
+  triggers:
+  - trigger: state
+    entity_id: binary_sensor.snowing
+    to: 'on'
+    id: snow-start
+  - trigger: state
+    entity_id: binary_sensor.snowing
+    to: 'off'
+    for: 02:00:00
+    id: snow-over
+  - trigger: state
+    entity_id:
+    - switch.front_yard_front_porch_outlet_west_1
+    - switch.back_patio_heat_mats
+    to: 'on'
+    for: 03:00:00
+    id: mat-timeout
+  actions:
+  - choose:
+    - conditions:
+      - condition: trigger
+        id: snow-start
+      sequence:
+      - action: switch.turn_on
+        target:
+          entity_id: switch.heat_mats
+    - conditions:
+      - condition: trigger
+        id: snow-over
+      sequence:
+      - action: switch.turn_off
+        target:
+          entity_id: switch.heat_mats
+    - conditions:
+      - condition: trigger
+        id: mat-timeout
+      - condition: state
+        entity_id: binary_sensor.snowing
+        state: 'off'
+      sequence:
+      - action: switch.turn_off
+        target:
+          entity_id: '{{ trigger.entity_id }}'
+  mode: queued
+  max: 5
+- id: '1796506654851'
+  alias: Shade Recharge Controller
+  description: 'Shade recharge reminder, one to-do per floor. Each floor''s age sensor
+    counts days since its last charge. The daily check files "Charge shades: <floor>"
+    at 150. Scanning that floor''s tag on the charger box, or its Mark charged button
+    on the Batteries dashboard (script.shade_recharge_reset), resets its clock, clears
+    the to-do, and logs the house calendar. '
+  triggers:
+  - trigger: tag
+    tag_id: 4e778cf8-5ff2-4d01-9834-9210571131df
+    id: main
+  - trigger: tag
+    tag_id: 965e487e-153f-4270-b98b-9a89245d990f
+    id: upstairs
+  - trigger: tag
+    tag_id: 33fda489-4095-4c57-8bb1-e5525439fb2d
+    id: basement
+  - trigger: event
+    event_type: shade_recharge_reset
+    event_data:
+      floor: main
+    id: main
+  - trigger: event
+    event_type: shade_recharge_reset
+    event_data:
+      floor: upstairs
+    id: upstairs
+  - trigger: event
+    event_type: shade_recharge_reset
+    event_data:
+      floor: basement
+    id: basement
+  - trigger: time
+    at: 07:15:00
+    id: daily-check
+  actions:
+  - action: todo.get_items
+    target:
+      entity_id: todo.maintenance
+    data:
+      status: needs_action
+    response_variable: open_items
+  - variables:
+      open: '{{ open_items[''todo.maintenance''][''items''] | map(attribute=''summary'')
+        | list }}'
+  - choose:
+    - conditions:
+      - condition: trigger
+        id: daily-check
+      sequence:
+      - repeat:
+          for_each: '{{ floors }}'
+          sequence:
+          - variables:
+              todo_text: 'Charge shades: {{ repeat.item.name }}'
+              age: '{{ states(repeat.item.age) | int(-1) }}'
+          - if:
+            - condition: template
+              value_template: '{{ age >= file_after_days and todo_text not in open
+                }}'
+            then:
+            - action: todo.add_item
+              target:
+                entity_id: todo.maintenance
+              data:
+                item: '{{ todo_text }}'
+                description: 'Last charged {{ age }} days ago.
+
+                  1. Charge:
+
+                  {{ repeat.item.shades }}
+
+                  2. Scan the "Shades Charged {{ repeat.item.name | title }}" tag
+                  on the charger box, or tap Mark charged on the Batteries dashboard'
+                due_date: '{{ now().date() + timedelta(days=due_in_days) }}'
+    default:
+    - variables:
+        floor: '{{ floors | selectattr(''key'', ''eq'', trigger.id) | first }}'
+        todo_text: 'Charge shades: {{ floor.name }}'
+        prev_age: '{{ states(floor.age) | int(-1) }}'
+    - action: input_datetime.set_datetime
+      target:
+        entity_id: '{{ floor.date }}'
+      data:
+        date: '{{ now().date() }}'
+    - if:
+      - condition: template
+        value_template: '{{ todo_text in open }}'
+      then:
+      - action: todo.remove_item
+        target:
+          entity_id: todo.maintenance
+        data:
+          item: '{{ todo_text }}'
+    - action: calendar.create_event
+      target:
+        entity_id: calendar.house_log
+      data:
+        summary: 'Shades charged: {{ floor.name }}'
+        description: Previous charge lasted {{ prev_age }} days.
+        start_date: '{{ now().date() }}'
+        end_date: '{{ now().date() + timedelta(days=1) }}'
+  variables:
+    file_after_days: 150
+    due_in_days: 14
+    floors:
+    - key: main
+      name: Main floor
+      date: input_datetime.shades_charged_main_floor
+      age: sensor.shades_charge_age_main_floor
+      shades: '- Living room left, center, right
+
+        - Kitchen east, north
+
+        - Dining room
+
+        - Front office
+
+        - Back office west, north'
+    - key: upstairs
+      name: Upstairs
+      date: input_datetime.shades_charged_upstairs
+      age: sensor.shades_charge_age_upstairs
+      shades: '- Primary bedroom shades
+
+        - Primary bathroom
+
+        - Guest bedroom
+
+        - Game room
+
+        - Izzy''s bedroom'
+    - key: basement
+      name: Basement
+      date: input_datetime.shades_charged_basement
+      age: sensor.shades_charge_age_basement
+      shades: '- Lounge
+
+        - Sam''s bedroom'
+  mode: queued

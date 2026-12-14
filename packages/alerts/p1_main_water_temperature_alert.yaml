@@ -8,7 +8,6 @@
 # 36°F, overheat > 104°F recover 86°F) and require the p81 freeze/overheat
 # notification reports to be enabled.
 ---
-
 homeassistant:
   customize:
     package.node_anchors:
@@ -35,8 +34,8 @@ template:
         availability: >
           {{ not is_state(underheat, ['unknown', 'unavailable', 'none']) and
              not is_state(overheat, ['unknown', 'unavailable', 'none']) }}
+        device_class: problem
         attributes:
-          device_class: problem
           monitored_entities: >
             {{ [underheat, overheat] }}
           active_entities: >
@@ -64,10 +63,11 @@ alert:
   p1_main_water_temperature:
     name: Main Water Temperature
     entity_id: binary_sensor.p1_main_water_temperature_trigger
-    state: 'on'
+    state: "on"
     can_acknowledge: true
     skip_first: false
-    notifiers: p1_alert
+    notifiers:
+      - p1_alert
     repeat: 30
     title: >
       {{ state_attr('binary_sensor.p1_main_water_temperature_trigger', 'title') }}

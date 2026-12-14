@@ -2,7 +2,6 @@
 # Alerts
 #
 ---
-
 homeassistant:
   customize:
     package.node_anchors:
@@ -39,8 +38,8 @@ template:
           minutes: 30
         availability: >
           {{ label_devices(label) | count > 0 }}
+        device_class: problem
         attributes:
-          device_class: problem
           monitored_devices: >
             {% set ns = namespace(devices=[]) %}
             {% set prod_devices = label_devices(label) %}
@@ -168,10 +167,11 @@ alert:
   p3_device_offline:
     name: Device Offline
     entity_id: binary_sensor.p3_device_offline_trigger
-    state: 'on'
+    state: "on"
     can_acknowledge: true
     skip_first: false
-    notifiers: persistent_notification
+    notifiers:
+      - persistent_notification
     repeat:
       - 1440
     title: >

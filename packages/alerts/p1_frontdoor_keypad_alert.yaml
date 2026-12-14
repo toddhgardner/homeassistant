@@ -2,7 +2,6 @@
 # Alerts
 #
 ---
-
 homeassistant:
   customize:
     package.node_anchors:
@@ -20,12 +19,20 @@ template:
         unique_id: p1_frontdoor_keypad_trigger
         variables:
           source: binary_sensor.front_door_keypad_disabled
+        # The Schlage integration is cloud-polled and drops the lock's
+        # entities to `unavailable` for 30s-15min several times a week.
+        # Hold the last known value across those gaps instead of going
+        # unavailable with it, so the Package Availability alert and the
+        # recovery path stay quiet. Same pattern as the jammed alert.
         state: >
-          {{ is_state(source, 'on') }}
-        availability: >
-          {{ not is_state(source, ['unknown', 'unavailable', 'none']) }}
+          {% set source_state = states(source) %}
+          {% if source_state in ['unknown', 'unavailable', 'none'] %}
+            {{ is_state(this.entity_id, 'on') }}
+          {% else %}
+            {{ source_state == 'on' }}
+          {% endif %}
+        device_class: problem
         attributes:
-          device_class: problem
           title: 🔒 Frontdoor Keypad Disabled
           message: Keypad was disabled after repeated attempts
           source_entity_id: >
@@ -35,10 +42,11 @@ alert:
   p1_frontdoor_keypad:
     name: Frontdoor Keypad Disabled
     entity_id: binary_sensor.p1_frontdoor_keypad_trigger
-    state: 'on'
+    state: "on"
     can_acknowledge: true
     skip_first: false
-    notifiers: p1_alert
+    notifiers:
+      - p1_alert
     repeat: 30
     title: >
       {{ state_attr('binary_sensor.p1_frontdoor_keypad_trigger', 'title') }}

@@ -20,8 +20,8 @@ template:
       - name: P3 Hot Tub Chemicals Trigger
         unique_id: p3_hot_tub_chemicals_trigger
         state: "{{ states('sensor.hot_tub_chemical_age') | int(0) >= 28 }}"
+        device_class: problem
         attributes:
-          device_class: problem
           title: 🛁 Hot tub chemicals overdue
           message: >
             Last changed {{ states('sensor.hot_tub_chemical_age') }} days ago.

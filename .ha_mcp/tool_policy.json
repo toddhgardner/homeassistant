@@ -1,0 +1,18 @@
+{
+  "approval_ttl_minutes": 5,
+  "rules": [
+    {
+      "remember_minutes": 0,
+      "tool_name": "ha_config_remove_automation",
+      "when": []
+    },
+    {
+      "remember_minutes": 0,
+      "tool_name": "ha_config_set_automation",
+      "when": []
+    }
+  ],
+  "schema_version": 2,
+  "version": 2,
+  "wait_seconds": 60
+}

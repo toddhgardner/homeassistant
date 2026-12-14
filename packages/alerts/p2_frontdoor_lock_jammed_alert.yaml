@@ -2,7 +2,6 @@
 # Alerts
 #
 ---
-
 homeassistant:
   customize:
     package.node_anchors:
@@ -33,8 +32,8 @@ template:
           {% endif %}
         delay_on:
           minutes: 2
+        device_class: problem
         attributes:
-          device_class: problem
           title: 🔒 Frontdoor Lock Jammed
           message: >
             The deadbolt did not throw. The front door may be unlocked.
@@ -45,10 +44,11 @@ alert:
   p2_frontdoor_lock_jammed:
     name: Frontdoor Lock Jammed
     entity_id: binary_sensor.p2_frontdoor_lock_jammed_trigger
-    state: 'on'
+    state: "on"
     can_acknowledge: true
     skip_first: false
-    notifiers: persistent_notification
+    notifiers:
+      - persistent_notification
     repeat:
       - 60
     title: >

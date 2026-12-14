@@ -26,8 +26,8 @@ template:
           {{ this.attributes.get('active_entities', []) | count > 0 }}
         delay_on:
           seconds: 120
+        device_class: problem
         attributes:
-          device_class: problem
           monitored_entities: >
             {{ states
               | selectattr('attributes.package', 'defined')

@@ -74,8 +74,8 @@ template:
         unique_id: p3_heartbeat_trigger
         state: >
           {{ now().timestamp() - state_attr('input_datetime.last_successful_heartbeat', 'timestamp') > 300 }}
+        device_class: problem
         attributes:
-          device_class: problem
           source_entity_id: "input_datetime.last_successful_heartbeat"
           title: 💔 No heartbeat
           message: >
@@ -90,7 +90,8 @@ alert:
     state: "on"
     can_acknowledge: true
     skip_first: false
-    notifiers: persistent_notification
+    notifiers: 
+      - persistent_notification
     repeat:
       - 60
       - 1440

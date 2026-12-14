@@ -2,7 +2,6 @@
 # Alerts
 #
 ---
-
 homeassistant:
   customize:
     package.node_anchors:
@@ -25,8 +24,8 @@ template:
         availability: >
           {{ states(group_entity_id) is defined and
             not is_state(group_entity_id, ['unknown', 'unavailable', 'none']) }}
+        device_class: problem
         attributes:
-          device_class: problem
           monitored_entities: >
             {{ expand(group_entity_id)
               | map(attribute='entity_id')
@@ -69,10 +68,11 @@ alert:
   p1_smoke:
     name: Smoke
     entity_id: binary_sensor.p1_smoke_trigger
-    state: 'on'
+    state: "on"
     can_acknowledge: true
     skip_first: false
-    notifiers: p1_alert
+    notifiers:
+      - p1_alert
     repeat: 30
     title: >
       {{ state_attr('binary_sensor.p1_smoke_trigger', 'title') }}
